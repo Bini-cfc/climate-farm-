@@ -1,0 +1,67 @@
+[
+  {
+    "id": "plot-1796479016936",
+    "createdAt": "2026-12-05T13:56:56.936Z",
+    "regionId": "jimma",
+    "regionName": "Jimma",
+    "cropId": "coffee",
+    "soilId": "nitisol",
+    "hectares": 2,
+    "suitabilityScore": 95,
+    "suitabilityRating": "Optimal",
+    "projectedYieldTonsPerHa": 1.16,
+    "notes": "Proceed with recommended sowing density and basal NPSB application."
+  },
+  {
+    "id": "plot-gojjam-01",
+    "createdAt": "2026-12-01T08:30:00Z",
+    "regionId": "debre-markos",
+    "regionName": "Debre Markos",
+    "cropId": "teff",
+    "soilId": "vertisol",
+    "hectares": 2.5,
+    "suitabilityScore": 91,
+    "suitabilityRating": "Optimal",
+    "projectedYieldTonsPerHa": 2.05,
+    "notes": "Broad-bed furrows prepared; Quncho teff seed certified by East Gojjam co-op."
+  },
+  {
+    "id": "plot-jimma-02",
+    "createdAt": "2026-12-02T10:15:00Z",
+    "regionId": "jimma",
+    "regionName": "Jimma",
+    "cropId": "coffee",
+    "soilId": "nitisol",
+    "hectares": 1.8,
+    "suitabilityScore": 89,
+    "suitabilityRating": "Optimal",
+    "projectedYieldTonsPerHa": 1.38,
+    "notes": "Albizia shade canopy pruned to 45% light penetration; rust monitoring active."
+  },
+  {
+    "id": "plot-mekelle-03",
+    "createdAt": "2026-12-03T11:45:00Z",
+    "regionId": "mekelle",
+    "regionName": "Mekelle",
+    "cropId": "wheat",
+    "soilId": "cambisol",
+    "hectares": 3,
+    "suitabilityScore": 76,
+    "suitabilityRating": "Suitable",
+    "projectedYieldTonsPerHa": 3.15,
+    "notes": "Stone bunds reinforced before Belg moisture capture; Danda’a variety selected."
+  },
+  {
+    "id": "plot-adama-04",
+    "createdAt": "2026-12-04T07:20:00Z",
+    "regionId": "adama",
+    "regionName": "Adama",
+    "cropId": "sorghum",
+    "soilId": "andosol",
+    "hectares": 4.2,
+    "suitabilityScore": 84,
+    "suitabilityRating": "Optimal",
+    "projectedYieldTonsPerHa": 2.94,
+    "notes": "Tied-ridging and teff straw mulch applied for Rift Valley dry-spell resilience."
+  }
+]

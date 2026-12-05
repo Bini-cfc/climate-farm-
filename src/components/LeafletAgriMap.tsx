@@ -1,0 +1,1433 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import L from 'leaflet';
+import 'leaflet/dist/leaflet.css';
+import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
+import {
+  Layers,
+  LogIn,
+  LogOut,
+  MapPin,
+  Plus,
+  Trash2,
+} from 'lucide-react';
+import { auth, googleAuthProvider } from '../lib/firebase';
+import type { LanguageCode } from '../lib/agronomy';
+import type {
+  DataProvenanceType,
+  NasaPowerSummary,
+  SoilGridsSummary,
+  SpatialLayerMetadata,
+} from '../lib/climateProviders';
+
+interface AdminBoundaryRow {
+  id: number;
+  code: string;
+  name: string;
+  localNameAm: string;
+  localNameOm: string;
+  localNameTi: string;
+  level: 'region' | 'zone' | 'woreda';
+  parentCode: string | null;
+  regionName: string;
+  zoneName: string | null;
+  woredaName: string | null;
+  agroZone: string;
+  elevationM: number;
+  dominantSoil: string;
+  soilPh: string;
+  primaryCrops: string;
+  ndviRef: number;
+  droughtRiskClass: string;
+  annualRainRefMm: number;
+  isDemoBoundary: boolean;
+  centroidLat: number;
+  centroidLon: number;
+  geojson: string;
+}
+
+interface FarmLocationRow {
+  id: number;
+  name: string;
+  crop: string;
+  hectares: number;
+  soil_type: string;
+  lat: number;
+  lon: number;
+  region_code: string | null;
+  zone_code: string | null;
+  woreda_code: string | null;
+  is_demonstration: boolean;
+  notes: string | null;
+  owner_uid: string;
+  owner_email: string;
+  created_at: string;
+}
+
+interface InspectionResponse {
+  coordinates: { lat: number; lon: number };
+  inspectedAt: string;
+  postgis: {
+    containingRegion: { code: string; name: string; is_demo_boundary: boolean } | null;
+    containingZone: { code: string; name: string; agro_zone: string; elevation_m: number } | null;
+    containingWoreda: {
+      code: string;
+      name: string;
+      dominant_soil: string;
+      primary_crops: string;
+      ndvi_ref: number;
+      drought_risk_class: string;
+      annual_rain_ref_mm: number;
+    } | null;
+    nearestBoundary: {
+      code: string;
+      name: string;
+      level: string;
+      distance_km: string;
+      agro_zone: string;
+      elevation_m: number;
+      dominant_soil: string;
+      primary_crops: string;
+      drought_risk_class: string;
+      annual_rain_ref_mm: number;
+      ndvi_ref: number;
+    } | null;
+    nearbyFarms: Array<{
+      id: number;
+      name: string;
+      crop: string;
+      hectares: number;
+      is_demonstration: boolean;
+      distance_km: string;
+    }>;
+    spatialEngine: string;
+  };
+  providers: {
+    nasaPower: NasaPowerSummary;
+    soilGrids: SoilGridsSummary;
+    openMeteo: {
+      available: boolean;
+      provider: string;
+      dataDateRange: string;
+      lastUpdated: string;
+      precip7dMm: number | null;
+      et07dMm: number | null;
+      meanMaxTempC: number | null;
+    };
+    chirps: {
+      available: boolean;
+      provider: string;
+      dataDate: string;
+      lastUpdated: string;
+      provenance: DataProvenanceType;
+      note: string;
+    };
+    emi: {
+      available: boolean;
+      provider: string;
+      dataDate: string;
+      lastUpdated: string;
+      provenance: DataProvenanceType;
+      note: string;
+    };
+    sentinel2: {
+      available: boolean;
+      provider: string;
+      dataDate: string;
+      lastUpdated: string;
+      provenance: DataProvenanceType;
+      note: string;
+    };
+  };
+}
+
+interface LeafletAgriMapProps {
+  language: LanguageCode;
+}
+
+type LayerId = 'rainfall' | 'droughtRisk' | 'soil' | 'vegetation' | 'crops';
+type BaseMapId = 'osm' | 'sentinel2';
+type MobilePane = 'map' | 'layers' | 'inspect';
+
+function provenanceDisplay(type: DataProvenanceType): { label: string; colorClass: string } {
+  switch (type) {
+    case 'real-external':
+      return { label: 'Real External Data', colorClass: 'text-emerald-700' };
+    case 'derived-model':
+      return { label: 'Derived Model Index', colorClass: 'text-sky-700' };
+    case 'demonstration':
+      return { label: 'Demonstration Data', colorClass: 'text-amber-700' };
+    default:
+      return { label: 'Authorization Required', colorClass: 'text-rose-700' };
+  }
+}
+
+function getBoundaryColor(boundary: AdminBoundaryRow, activeLayer: LayerId): string {
+  if (activeLayer === 'rainfall') {
+    if (boundary.annualRainRefMm > 1350) return '#1d4ed8';
+    if (boundary.annualRainRefMm >= 950) return '#0284c7';
+    if (boundary.annualRainRefMm >= 500) return '#38bdf8';
+    return '#f59e0b';
+  }
+  if (activeLayer === 'droughtRisk') {
+    if (boundary.droughtRiskClass === 'Low') return '#15803d';
+    if (boundary.droughtRiskClass === 'Moderate') return '#eab308';
+    if (boundary.droughtRiskClass === 'High') return '#ea580c';
+    return '#dc2626';
+  }
+  if (activeLayer === 'soil') {
+    const s = boundary.dominantSoil.toLowerCase();
+    if (s.includes('vertisol')) return '#334155';
+    if (s.includes('nitisol')) return '#b91c1c';
+    if (s.includes('andosol')) return '#7c3aed';
+    return '#d97706';
+  }
+  if (activeLayer === 'vegetation') {
+    if (boundary.ndviRef >= 0.65) return '#14532d';
+    if (boundary.ndviRef >= 0.45) return '#22c55e';
+    if (boundary.ndviRef >= 0.25) return '#fde047';
+    return '#a16207';
+  }
+  // crops
+  const c = boundary.primaryCrops.toLowerCase();
+  if (c.includes('coffee')) return '#15803d';
+  if (c.includes('teff') && c.includes('wheat')) return '#ca8a04';
+  if (c.includes('maize')) return '#2563eb';
+  return '#db2777';
+}
+
+function localBoundaryName(b: AdminBoundaryRow, lang: LanguageCode): string {
+  if (lang === 'am') return b.localNameAm;
+  if (lang === 'om') return b.localNameOm;
+  if (lang === 'ti') return b.localNameTi;
+  return b.name;
+}
+
+export function LeafletAgriMap({ language }: LeafletAgriMapProps) {
+  const mapContainerRef = useRef<HTMLDivElement | null>(null);
+  const mapRef = useRef<L.Map | null>(null);
+  const osmLayerRef = useRef<L.TileLayer | null>(null);
+  const sentinelLayerRef = useRef<L.TileLayer | null>(null);
+  const modisNdviLayerRef = useRef<L.TileLayer | null>(null);
+  const boundaryLayerGroupRef = useRef<L.LayerGroup | null>(null);
+  const farmLayerGroupRef = useRef<L.LayerGroup | null>(null);
+  const inspectMarkerRef = useRef<L.CircleMarker | null>(null);
+
+  const [mobilePane, setMobilePane] = useState<MobilePane>('map');
+  const [baseMap, setBaseMap] = useState<BaseMapId>('osm');
+  const [enabledLayers, setEnabledLayers] = useState<Record<LayerId, boolean>>({
+    rainfall: true,
+    droughtRisk: false,
+    soil: false,
+    vegetation: false,
+    crops: false,
+  });
+  const [activeLegendLayer, setActiveLegendLayer] = useState<LayerId>('rainfall');
+
+  const [layersMeta, setLayersMeta] = useState<SpatialLayerMetadata[]>([]);
+  const [boundaries, setBoundaries] = useState<AdminBoundaryRow[]>([]);
+  const [farms, setFarms] = useState<FarmLocationRow[]>([]);
+
+  const [selectedRegionCode, setSelectedRegionCode] = useState<string>('');
+  const [selectedZoneCode, setSelectedZoneCode] = useState<string>('');
+  const [selectedWoredaCode, setSelectedWoredaCode] = useState<string>('');
+
+  const [clickedCoords, setClickedCoords] = useState<{ lat: number; lon: number }>({
+    lat: 10.32,
+    lon: 37.76,
+  });
+  const [inspection, setInspection] = useState<InspectionResponse | null>(null);
+  const [inspectLoading, setInspectLoading] = useState<boolean>(false);
+  const [inspectError, setInspectError] = useState<string | null>(null);
+
+  // Firebase Auth & Add Farm state
+  const [user, setUser] = useState<User | null>(null);
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [showAddFarm, setShowAddFarm] = useState<boolean>(false);
+  const [farmName, setFarmName] = useState<string>('');
+  const [farmCrop, setFarmCrop] = useState<string>('Teff (Quncho)');
+  const [farmHectares, setFarmHectares] = useState<number>(1.5);
+  const [farmSoil, setFarmSoil] = useState<string>('Vertisol (Walka Clay)');
+  const [farmNotes, setFarmNotes] = useState<string>('');
+  const [savingFarm, setSavingFarm] = useState<boolean>(false);
+  const [farmFormMsg, setFarmFormMsg] = useState<string | null>(null);
+
+  // Listen to Firebase Auth state
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, (currentUser) => {
+      setUser(currentUser);
+    });
+    return () => unsub();
+  }, []);
+
+  const fetchFarms = useCallback(async (currentUser: User | null) => {
+    try {
+      const headers: Record<string, string> = {};
+      if (currentUser) {
+        const token = await currentUser.getIdToken();
+        headers.Authorization = `Bearer ${token}`;
+      }
+      const res = await fetch('/api/spatial/farms', { headers });
+      if (res.ok) {
+        const data = await res.json();
+        setFarms(data.farms ?? []);
+      }
+    } catch {
+      // Non-fatal
+    }
+  }, []);
+
+  const inspectPoint = useCallback(async (lat: number, lon: number) => {
+    setClickedCoords({ lat, lon });
+    setInspectLoading(true);
+    setInspectError(null);
+    try {
+      const res = await fetch(
+        `/api/spatial/inspect?lat=${lat.toFixed(5)}&lon=${lon.toFixed(5)}`
+      );
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || 'Failed to inspect coordinates');
+      }
+      setInspection(data);
+    } catch (err) {
+      setInspectError(err instanceof Error ? err.message : 'Spatial inspection failed');
+    } finally {
+      setInspectLoading(false);
+    }
+  }, []);
+
+  // Load spatial metadata + boundaries + initial point inspection
+  useEffect(() => {
+    let mounted = true;
+    (async () => {
+      try {
+        const [layersRes, boundsRes] = await Promise.all([
+          fetch('/api/spatial/layers'),
+          fetch('/api/spatial/boundaries'),
+        ]);
+        if (mounted && layersRes.ok) {
+          const ld = await layersRes.json();
+          setLayersMeta(ld.layers ?? []);
+        }
+        if (mounted && boundsRes.ok) {
+          const bd = await boundsRes.json();
+          setBoundaries(bd.boundaries ?? []);
+        }
+      } catch {
+        // handled by empty UI fallback
+      }
+    })();
+    inspectPoint(10.32, 37.76);
+    return () => {
+      mounted = false;
+    };
+  }, [inspectPoint]);
+
+  useEffect(() => {
+    fetchFarms(user);
+  }, [user, fetchFarms]);
+
+  // Mount Leaflet Map Once
+  useEffect(() => {
+    if (!mapContainerRef.current || mapRef.current) return;
+
+    const map = L.map(mapContainerRef.current, {
+      center: [9.145, 40.4897],
+      zoom: 6,
+      minZoom: 5,
+      maxZoom: 17,
+      maxBounds: [
+        [1.5, 30.0],
+        [17.5, 51.0],
+      ],
+    });
+
+    const osm = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      attribution: '© OpenStreetMap contributors',
+      maxZoom: 19,
+    }).addTo(map);
+
+    const sentinel = L.tileLayer(
+      'https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless-2021_3857/default/g/{z}/{y}/{x}.jpg',
+      {
+        attribution: 'Copernicus Sentinel-2 cloudless by EOX',
+        maxZoom: 14,
+      }
+    );
+
+    const modisNdvi = L.tileLayer(
+      'https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/MODIS_Terra_NDVI_8Day/default/2025-11-17/GoogleMapsCompatible_Level9/{z}/{y}/{x}.png',
+      {
+        attribution: 'NASA GIBS MODIS Terra NDVI',
+        opacity: 0.65,
+        maxNativeZoom: 9,
+        maxZoom: 16,
+      }
+    );
+
+    const boundaryGroup = L.layerGroup().addTo(map);
+    const farmGroup = L.layerGroup().addTo(map);
+
+    mapRef.current = map;
+    osmLayerRef.current = osm;
+    sentinelLayerRef.current = sentinel;
+    modisNdviLayerRef.current = modisNdvi;
+    boundaryLayerGroupRef.current = boundaryGroup;
+    farmLayerGroupRef.current = farmGroup;
+
+    map.on('click', (e: L.LeafletMouseEvent) => {
+      const lat = Math.round(e.latlng.lat * 10000) / 10000;
+      const lon = Math.round(e.latlng.lng * 10000) / 10000;
+      inspectPoint(lat, lon);
+      if (window.innerWidth < 1024) {
+        setMobilePane('inspect');
+      }
+    });
+
+    return () => {
+      map.remove();
+      mapRef.current = null;
+    };
+  }, [inspectPoint]);
+
+  // Handle Base Map Switching (OpenStreetMap vs Copernicus Sentinel-2)
+  useEffect(() => {
+    const map = mapRef.current;
+    const osm = osmLayerRef.current;
+    const sentinel = sentinelLayerRef.current;
+    if (!map || !osm || !sentinel) return;
+
+    if (baseMap === 'osm') {
+      if (map.hasLayer(sentinel)) map.removeLayer(sentinel);
+      if (!map.hasLayer(osm)) osm.addTo(map);
+    } else {
+      if (map.hasLayer(osm)) map.removeLayer(osm);
+      if (!map.hasLayer(sentinel)) sentinel.addTo(map);
+    }
+  }, [baseMap]);
+
+  // Handle NASA GIBS MODIS NDVI Vegetation Raster Overlay
+  useEffect(() => {
+    const map = mapRef.current;
+    const modis = modisNdviLayerRef.current;
+    if (!map || !modis) return;
+
+    if (enabledLayers.vegetation) {
+      if (!map.hasLayer(modis)) modis.addTo(map);
+    } else if (map.hasLayer(modis)) {
+      map.removeLayer(modis);
+    }
+  }, [enabledLayers.vegetation]);
+
+  // Recompute map resize when switching mobile tabs
+  useEffect(() => {
+    if (mobilePane === 'map' && mapRef.current) {
+      setTimeout(() => mapRef.current?.invalidateSize(), 120);
+    }
+  }, [mobilePane]);
+
+  // Render Boundary Polygons colored by active indicator layer
+  useEffect(() => {
+    const group = boundaryLayerGroupRef.current;
+    const map = mapRef.current;
+    if (!group || !map) return;
+
+    group.clearLayers();
+
+    const anyPolygonIndicatorEnabled =
+      enabledLayers.rainfall ||
+      enabledLayers.droughtRisk ||
+      enabledLayers.soil ||
+      enabledLayers.vegetation ||
+      enabledLayers.crops;
+
+    const targetCode = selectedWoredaCode || selectedZoneCode || selectedRegionCode;
+    const displayLevel: 'region' | 'zone' | 'woreda' = selectedWoredaCode
+      ? 'woreda'
+      : selectedZoneCode
+        ? 'zone'
+        : selectedRegionCode
+          ? 'zone'
+          : 'zone';
+
+    const visibleBoundaries = boundaries.filter((b) => {
+      if (targetCode && b.code === targetCode) return true;
+      if (selectedRegionCode && !selectedZoneCode && b.parentCode === selectedRegionCode) return true;
+      if (selectedZoneCode && !selectedWoredaCode && b.parentCode === selectedZoneCode) return true;
+      return !targetCode && b.level === displayLevel;
+    });
+
+    for (const boundary of visibleBoundaries) {
+      try {
+        const parsedGeo = JSON.parse(boundary.geojson);
+        const isHighlighted = boundary.code === targetCode;
+        const fillColor = anyPolygonIndicatorEnabled
+          ? getBoundaryColor(boundary, activeLegendLayer)
+          : '#64748b';
+
+        const layer = L.geoJSON(parsedGeo, {
+          style: {
+            color: isHighlighted ? '#0f172a' : '#334155',
+            weight: isHighlighted ? 2.5 : 1.2,
+            fillColor,
+            fillOpacity: anyPolygonIndicatorEnabled ? (isHighlighted ? 0.45 : 0.28) : 0.08,
+            dashArray: boundary.isDemoBoundary && !isHighlighted ? '4 3' : undefined,
+          },
+        });
+
+        layer.bindTooltip(
+          `<strong>${localBoundaryName(boundary, language)}</strong><br/>${boundary.agroZone} · ${boundary.elevationM}m · ${boundary.dominantSoil}`,
+          { sticky: true }
+        );
+
+        layer.on('click', (e: L.LeafletMouseEvent) => {
+          L.DomEvent.stopPropagation(e);
+          const lat = Math.round(e.latlng.lat * 10000) / 10000;
+          const lon = Math.round(e.latlng.lng * 10000) / 10000;
+          inspectPoint(lat, lon);
+          if (boundary.level === 'region') {
+            setSelectedRegionCode(boundary.code);
+            setSelectedZoneCode('');
+            setSelectedWoredaCode('');
+          } else if (boundary.level === 'zone') {
+            setSelectedRegionCode(boundary.parentCode || '');
+            setSelectedZoneCode(boundary.code);
+            setSelectedWoredaCode('');
+          } else {
+            setSelectedWoredaCode(boundary.code);
+          }
+        });
+
+        layer.addTo(group);
+      } catch {
+        // Skip invalid GeoJSON
+      }
+    }
+  }, [
+    boundaries,
+    enabledLayers,
+    activeLegendLayer,
+    selectedRegionCode,
+    selectedZoneCode,
+    selectedWoredaCode,
+    language,
+    inspectPoint,
+  ]);
+
+  // Render Farm Markers (User Saved Farms vs Demonstration Reference Plots)
+  useEffect(() => {
+    const group = farmLayerGroupRef.current;
+    if (!group) return;
+    group.clearLayers();
+
+    for (const farm of farms) {
+      const marker = L.circleMarker([farm.lat, farm.lon], {
+        radius: farm.is_demonstration ? 6.5 : 8,
+        color: '#ffffff',
+        weight: 2,
+        fillColor: farm.is_demonstration ? '#d97706' : '#15803d',
+        fillOpacity: 0.95,
+      });
+
+      const badgeText = farm.is_demonstration
+        ? 'Demonstration Reference Plot'
+        : 'Farmer Saved Plot (PostGIS)';
+
+      marker.bindPopup(
+        `<div style="min-width:190px;font-family:sans-serif;font-size:12px;">
+          <div style="font-weight:600;color:#0f172a;margin-bottom:2px;">${farm.name}</div>
+          <div style="font-size:11px;color:${farm.is_demonstration ? '#b45309' : '#15803d'};font-weight:600;margin-bottom:4px;">${badgeText}</div>
+          <div>Crop: <strong>${farm.crop}</strong></div>
+          <div>Area: ${farm.hectares} ha · Soil: ${farm.soil_type}</div>
+          <div style="color:#64748b;margin-top:3px;">${farm.lat.toFixed(4)}°N, ${farm.lon.toFixed(4)}°E</div>
+        </div>`
+      );
+      marker.addTo(group);
+    }
+  }, [farms]);
+
+  // Update Inspection Crosshair Marker on Map
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+
+    if (inspectMarkerRef.current) {
+      inspectMarkerRef.current.setLatLng([clickedCoords.lat, clickedCoords.lon]);
+    } else {
+      inspectMarkerRef.current = L.circleMarker([clickedCoords.lat, clickedCoords.lon], {
+        radius: 9,
+        color: '#0f172a',
+        weight: 2.5,
+        fillColor: '#38bdf8',
+        fillOpacity: 0.45,
+      }).addTo(map);
+    }
+  }, [clickedCoords]);
+
+  const regions = useMemo(
+    () => boundaries.filter((b) => b.level === 'region'),
+    [boundaries]
+  );
+  const zones = useMemo(
+    () =>
+      boundaries.filter(
+        (b) => b.level === 'zone' && (!selectedRegionCode || b.parentCode === selectedRegionCode)
+      ),
+    [boundaries, selectedRegionCode]
+  );
+  const woredas = useMemo(
+    () =>
+      boundaries.filter(
+        (b) =>
+          b.level === 'woreda' &&
+          (!selectedZoneCode || b.parentCode === selectedZoneCode) &&
+          (!selectedRegionCode ||
+            zones.some((z) => z.code === b.parentCode))
+      ),
+    [boundaries, selectedZoneCode, selectedRegionCode, zones]
+  );
+
+  function focusBoundary(code: string) {
+    const target = boundaries.find((b) => b.code === code);
+    if (!target || !mapRef.current) return;
+    try {
+      const geoLayer = L.geoJSON(JSON.parse(target.geojson));
+      mapRef.current.fitBounds(geoLayer.getBounds(), { padding: [30, 30], maxZoom: 10 });
+    } catch {
+      mapRef.current.setView([target.centroidLat, target.centroidLon], 8);
+    }
+    inspectPoint(target.centroidLat, target.centroidLon);
+  }
+
+  function toggleLayer(id: LayerId) {
+    setEnabledLayers((prev) => {
+      const next = !prev[id];
+      if (next) {
+        setActiveLegendLayer(id);
+      }
+      return { ...prev, [id]: next };
+    });
+  }
+
+  async function handleSignIn() {
+    setAuthError(null);
+    try {
+      await signInWithPopup(auth, googleAuthProvider);
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : 'Google sign-in failed');
+    }
+  }
+
+  async function handleSignOut() {
+    await signOut(auth);
+  }
+
+  async function handleSaveFarm(e: React.FormEvent) {
+    e.preventDefault();
+    if (!user) {
+      setFarmFormMsg('Please sign in with Google first to save your farm.');
+      return;
+    }
+    if (!farmName.trim()) {
+      setFarmFormMsg('Please enter a farm name.');
+      return;
+    }
+
+    setSavingFarm(true);
+    setFarmFormMsg(null);
+    try {
+      const token = await user.getIdToken();
+      const res = await fetch('/api/spatial/farms', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          name: farmName.trim(),
+          crop: farmCrop,
+          hectares: farmHectares,
+          soilType: farmSoil,
+          lat: clickedCoords.lat,
+          lon: clickedCoords.lon,
+          notes: farmNotes.trim(),
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || 'Failed to save farm location');
+      }
+      setFarms(data.farms ?? []);
+      setFarmName('');
+      setFarmNotes('');
+      setShowAddFarm(false);
+      setFarmFormMsg(
+        `Saved to PostGIS${data.resolvedAdmin?.woreda ? ` (${data.resolvedAdmin.woreda})` : ''}.`
+      );
+      inspectPoint(clickedCoords.lat, clickedCoords.lon);
+    } catch (err) {
+      setFarmFormMsg(err instanceof Error ? err.message : 'Could not save farm');
+    } finally {
+      setSavingFarm(false);
+    }
+  }
+
+  async function handleDeleteFarm(id: number) {
+    if (!user) return;
+    try {
+      const token = await user.getIdToken();
+      const res = await fetch(`/api/spatial/farms/${id}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (res.ok) {
+        const data = await res.json();
+        setFarms(data.farms ?? []);
+      }
+    } catch {
+      // ignore transient error
+    }
+  }
+
+  const activeLegendMeta =
+    layersMeta.find((l) => l.id === activeLegendLayer) ?? layersMeta[0] ?? null;
+
+  return (
+    <div className="space-y-4">
+      {/* Top Action & Mobile Pane Switcher */}
+      <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-200">
+        <div>
+          <h2 className="text-xl font-semibold text-slate-900">
+            Ethiopia Agricultural Intelligence Map
+          </h2>
+          <p className="text-xs text-slate-500 mt-0.5">
+            OpenStreetMap · Copernicus Sentinel-2 · NASA POWER &amp; GIBS NDVI · ISRIC SoilGrids · PostGIS Spatial Store
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          {user ? (
+            <div className="flex items-center gap-2 text-xs">
+              <span className="text-slate-600 truncate max-w-[160px]">{user.email}</span>
+              <button
+                type="button"
+                onClick={handleSignOut}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 font-medium"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                Sign Out
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={handleSignIn}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-md border border-slate-200 bg-white text-slate-800 hover:bg-slate-50 text-xs font-medium"
+            >
+              <LogIn className="w-3.5 h-3.5" />
+              Sign in with Google
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={() => {
+              setShowAddFarm(true);
+              if (window.innerWidth < 1024) setMobilePane('inspect');
+              setTimeout(() => {
+                document.getElementById('farm-name-input')?.focus();
+              }, 60);
+            }}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-md bg-emerald-700 text-white hover:bg-emerald-800 text-xs font-medium whitespace-nowrap"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            Add Farm at Pin
+          </button>
+        </div>
+      </div>
+
+      {authError && (
+        <div className="px-3 py-2 rounded-md bg-rose-50 border border-rose-200 text-xs text-rose-800">
+          {authError}
+        </div>
+      )}
+
+      {/* Mobile Pane Toggle (< lg) */}
+      <div className="grid grid-cols-3 gap-1 p-1 bg-slate-100 rounded-lg lg:hidden" role="tablist">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={mobilePane === 'map'}
+          onClick={() => setMobilePane('map')}
+          className={`px-2 py-2 text-[11px] sm:text-xs font-medium rounded-md whitespace-nowrap truncate ${
+            mobilePane === 'map' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
+          }`}
+        >
+          Map View
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={mobilePane === 'layers'}
+          onClick={() => setMobilePane('layers')}
+          className={`px-2 py-2 text-[11px] sm:text-xs font-medium rounded-md whitespace-nowrap truncate ${
+            mobilePane === 'layers' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
+          }`}
+        >
+          Layers &amp; Admin
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={mobilePane === 'inspect'}
+          onClick={() => setMobilePane('inspect')}
+          className={`px-2 py-2 text-[11px] sm:text-xs font-medium rounded-md whitespace-nowrap truncate ${
+            mobilePane === 'inspect' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
+          }`}
+        >
+          Inspector
+        </button>
+      </div>
+
+      {/* Main 3-Zone Geospatial Workspace */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 xl:grid-cols-[260px_minmax(0,1fr)_336px] gap-4 items-start">
+        {/* Left Panel: Region/Zone/Woreda + Toggleable Layers */}
+        <div
+          className={`lg:col-span-3 xl:col-auto space-y-4 ${
+            mobilePane === 'layers' ? 'block' : 'hidden lg:block'
+          }`}
+        >
+          {/* Cascading Administrative Boundary Selector */}
+          <div className="bg-white border border-slate-200 rounded-lg p-4 space-y-3">
+            <div>
+              <h3 className="text-sm font-semibold text-slate-900">
+                Administrative Boundaries
+              </h3>
+              <p className="text-[11px] text-amber-700 mt-0.5">
+                Demonstration boundary extents where mapped
+              </p>
+            </div>
+
+            <div>
+              <label htmlFor="boundary-region" className="block text-xs font-medium text-slate-700 mb-1">
+                Region
+              </label>
+              <select
+                id="boundary-region"
+                value={selectedRegionCode}
+                onChange={(e) => {
+                  const code = e.target.value;
+                  setSelectedRegionCode(code);
+                  setSelectedZoneCode('');
+                  setSelectedWoredaCode('');
+                  if (code) focusBoundary(code);
+                }}
+                className="w-full rounded-md border border-slate-200 bg-white px-2.5 py-2 text-xs text-slate-900"
+              >
+                <option value="">All Ethiopian Regions ({regions.length})</option>
+                {regions.map((r) => (
+                  <option key={r.code} value={r.code}>
+                    {localBoundaryName(r, language)}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label htmlFor="boundary-zone" className="block text-xs font-medium text-slate-700 mb-1">
+                Zone
+              </label>
+              <select
+                id="boundary-zone"
+                value={selectedZoneCode}
+                onChange={(e) => {
+                  const code = e.target.value;
+                  setSelectedZoneCode(code);
+                  setSelectedWoredaCode('');
+                  if (code) focusBoundary(code);
+                }}
+                className="w-full rounded-md border border-slate-200 bg-white px-2.5 py-2 text-xs text-slate-900"
+              >
+                <option value="">All Available Zones ({zones.length})</option>
+                {zones.map((z) => (
+                  <option key={z.code} value={z.code}>
+                    {localBoundaryName(z, language)}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label htmlFor="boundary-woreda" className="block text-xs font-medium text-slate-700 mb-1">
+                Woreda
+              </label>
+              <select
+                id="boundary-woreda"
+                value={selectedWoredaCode}
+                onChange={(e) => {
+                  const code = e.target.value;
+                  setSelectedWoredaCode(code);
+                  if (code) focusBoundary(code);
+                }}
+                className="w-full rounded-md border border-slate-200 bg-white px-2.5 py-2 text-xs text-slate-900"
+              >
+                <option value="">All Available Woredas ({woredas.length})</option>
+                {woredas.map((w) => (
+                  <option key={w.code} value={w.code}>
+                    {localBoundaryName(w, language)}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          {/* Base Map & Analytical Layers Control */}
+          <div className="bg-white border border-slate-200 rounded-lg p-4 space-y-3">
+            <div className="flex items-center gap-2">
+              <Layers className="w-4 h-4 text-slate-700" />
+              <h3 className="text-sm font-semibold text-slate-900">Map &amp; Indicator Layers</h3>
+            </div>
+
+            <div className="grid grid-cols-2 gap-1.5" role="group" aria-label="Base map switcher">
+              <button
+                type="button"
+                onClick={() => setBaseMap('osm')}
+                className={`px-2.5 py-2 text-xs font-medium rounded-md border transition-colors ${
+                  baseMap === 'osm'
+                    ? 'bg-slate-900 text-white border-slate-900'
+                    : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                }`}
+              >
+                OpenStreetMap
+              </button>
+              <button
+                type="button"
+                onClick={() => setBaseMap('sentinel2')}
+                className={`px-2.5 py-2 text-xs font-medium rounded-md border transition-colors ${
+                  baseMap === 'sentinel2'
+                    ? 'bg-slate-900 text-white border-slate-900'
+                    : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                }`}
+              >
+                Sentinel-2 Satellite
+              </button>
+            </div>
+
+            <div className="pt-2 border-t border-slate-100 space-y-2.5">
+              {layersMeta.map((layer) => {
+                const checked = enabledLayers[layer.id];
+                const prov = provenanceDisplay(layer.provenance);
+                return (
+                  <div
+                    key={layer.id}
+                    className={`p-2.5 rounded-md border transition-colors ${
+                      checked ? 'border-emerald-700/40 bg-emerald-50/30' : 'border-slate-200 bg-white'
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <label className="flex items-start gap-2 cursor-pointer text-xs font-semibold text-slate-900">
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() => toggleLayer(layer.id)}
+                          className="mt-0.5 accent-emerald-700 w-4 h-4"
+                        />
+                        <span>{layer.name}</span>
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => setActiveLegendLayer(layer.id)}
+                        className="text-[11px] font-medium text-sky-700 hover:underline shrink-0"
+                      >
+                        Legend
+                      </button>
+                    </div>
+                    <div className="mt-1 pl-6 text-[11px] text-slate-500 space-y-0.5">
+                      <div>Provider: {layer.provider}</div>
+                      <div>Date: {layer.dataDate}</div>
+                      <div className="font-mono tabular-nums">
+                        Updated: {layer.lastUpdated.slice(0, 19).replace('T', ' ')}Z
+                      </div>
+                      <div className={`font-medium ${prov.colorClass}`}>{prov.label}</div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+
+        {/* Center Viewport: Interactive Leaflet Map + Active Layer Legend */}
+        <div
+          className={`lg:col-span-5 xl:col-auto space-y-4 ${
+            mobilePane === 'map' ? 'block' : 'hidden lg:block'
+          }`}
+        >
+          <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
+            <div
+              ref={mapContainerRef}
+              data-testid="leaflet-ethiopia-map"
+              className="w-full h-[460px] lg:h-[580px] z-0"
+            />
+            <div className="px-4 py-2.5 bg-slate-50 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
+              <span className="font-mono tabular-nums">
+                Selected: {clickedCoords.lat.toFixed(4)}°N, {clickedCoords.lon.toFixed(4)}°E
+              </span>
+              <div className="flex items-center gap-3">
+                <span className="inline-flex items-center gap-1">
+                  <span className="w-2.5 h-2.5 rounded-full bg-emerald-700 inline-block" />
+                  Saved Farm
+                </span>
+                <span className="inline-flex items-center gap-1">
+                  <span className="w-2.5 h-2.5 rounded-full bg-amber-600 inline-block" />
+                  Demo Plot
+                </span>
+              </div>
+            </div>
+          </div>
+
+          {/* Dynamic Color Legend & Units */}
+          {activeLegendMeta && (
+            <div className="bg-white border border-slate-200 rounded-lg p-4 space-y-2.5">
+              <div className="flex flex-wrap items-baseline justify-between gap-2">
+                <h3 className="text-sm font-semibold text-slate-900">
+                  Legend · {activeLegendMeta.name}
+                </h3>
+                <span className="text-xs font-mono text-slate-500">
+                  Unit: {activeLegendMeta.unit}
+                </span>
+              </div>
+              <p className="text-xs text-slate-600">{activeLegendMeta.description}</p>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
+                {activeLegendMeta.legend.map((stop) => (
+                  <div key={stop.label} className="flex items-center gap-2 text-xs">
+                    <span
+                      className="w-3.5 h-3.5 rounded-xs shrink-0 border border-slate-300"
+                      style={{ backgroundColor: stop.color }}
+                    />
+                    <span className="font-medium text-slate-800">{stop.label}</span>
+                    <span className="text-slate-500 font-mono text-[11px] ml-auto">
+                      {stop.range}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* Right Panel: Clicked Location Intelligence + Save Farm + Farm List */}
+        <div
+          className={`lg:col-span-4 xl:col-auto space-y-4 ${
+            mobilePane === 'inspect' ? 'block' : 'hidden lg:block'
+          }`}
+        >
+          {/* Save Farm Location Form */}
+          {showAddFarm && (
+            <form
+              data-testid="add-farm-form"
+              onSubmit={handleSaveFarm}
+              className="bg-white border border-emerald-700/40 rounded-lg p-4 space-y-3"
+            >
+              <div className="flex items-center justify-between">
+                <h3 className="text-sm font-semibold text-slate-900">
+                  Save Farm Location (PostGIS)
+                </h3>
+                <button
+                  type="button"
+                  onClick={() => setShowAddFarm(false)}
+                  className="text-xs text-slate-500 hover:text-slate-800"
+                >
+                  Cancel
+                </button>
+              </div>
+
+              <div className="text-xs font-mono tabular-nums text-slate-600 bg-slate-50 px-2.5 py-1.5 rounded border border-slate-200">
+                Pin Coordinates: {clickedCoords.lat.toFixed(5)}°N, {clickedCoords.lon.toFixed(5)}°E
+              </div>
+
+              <div>
+                <label htmlFor="farm-name-input" className="block text-xs font-medium text-slate-700 mb-1">
+                  Farm Plot Name
+                </label>
+                <input
+                  id="farm-name-input"
+                  type="text"
+                  required
+                  value={farmName}
+                  onChange={(e) => setFarmName(e.target.value)}
+                  placeholder="e.g., Abebe Upper Terrace Teff"
+                  className="w-full rounded-md border border-slate-200 px-3 py-2 text-xs text-slate-900"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label htmlFor="farm-crop-input" className="block text-xs font-medium text-slate-700 mb-1">
+                    Primary Crop
+                  </label>
+                  <input
+                    id="farm-crop-input"
+                    type="text"
+                    required
+                    value={farmCrop}
+                    onChange={(e) => setFarmCrop(e.target.value)}
+                    className="w-full rounded-md border border-slate-200 px-2.5 py-2 text-xs text-slate-900"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="farm-ha-input" className="block text-xs font-medium text-slate-700 mb-1">
+                    Area (ha)
+                  </label>
+                  <input
+                    id="farm-ha-input"
+                    type="number"
+                    min={0.05}
+                    step={0.1}
+                    required
+                    value={farmHectares}
+                    onChange={(e) => setFarmHectares(Number(e.target.value) || 0.5)}
+                    className="w-full rounded-md border border-slate-200 px-2.5 py-2 text-xs font-mono tabular-nums text-slate-900"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label htmlFor="farm-soil-input" className="block text-xs font-medium text-slate-700 mb-1">
+                  Observed Soil Class
+                </label>
+                <input
+                  id="farm-soil-input"
+                  type="text"
+                  required
+                  value={farmSoil}
+                  onChange={(e) => setFarmSoil(e.target.value)}
+                  className="w-full rounded-md border border-slate-200 px-2.5 py-2 text-xs text-slate-900"
+                />
+              </div>
+
+              <div>
+                <label htmlFor="farm-notes-input" className="block text-xs font-medium text-slate-700 mb-1">
+                  Notes
+                </label>
+                <input
+                  id="farm-notes-input"
+                  type="text"
+                  value={farmNotes}
+                  onChange={(e) => setFarmNotes(e.target.value)}
+                  placeholder="Optional irrigation or slope notes"
+                  className="w-full rounded-md border border-slate-200 px-2.5 py-2 text-xs text-slate-900"
+                />
+              </div>
+
+              {!user ? (
+                <button
+                  type="button"
+                  onClick={handleSignIn}
+                  className="w-full inline-flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium bg-slate-900 text-white rounded-md hover:bg-slate-800"
+                >
+                  <LogIn className="w-3.5 h-3.5" />
+                  Sign in with Google to Save Farm
+                </button>
+              ) : (
+                <button
+                  type="submit"
+                  disabled={savingFarm}
+                  className="w-full inline-flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium bg-emerald-700 text-white rounded-md hover:bg-emerald-800 disabled:opacity-60"
+                >
+                  <MapPin className="w-3.5 h-3.5" />
+                  {savingFarm ? 'Saving to PostGIS...' : 'Save Farm Location'}
+                </button>
+              )}
+
+              {farmFormMsg && (
+                <div className="text-xs text-slate-700 bg-slate-50 px-2.5 py-1.5 rounded border border-slate-200">
+                  {farmFormMsg}
+                </div>
+              )}
+            </form>
+          )}
+
+          {/* Point Inspection Card */}
+          <div className="bg-white border border-slate-200 rounded-lg p-4 space-y-4">
+            <div className="flex items-baseline justify-between gap-2 pb-2 border-b border-slate-100">
+              <h3 className="text-sm font-semibold text-slate-900">
+                Location Climate &amp; Soil Inspector
+              </h3>
+              <span className="text-[11px] font-mono tabular-nums text-slate-500">
+                {clickedCoords.lat.toFixed(3)}°N, {clickedCoords.lon.toFixed(3)}°E
+              </span>
+            </div>
+
+            {inspectLoading && (
+              <div className="space-y-2 animate-pulse">
+                <div className="h-4 bg-slate-100 rounded w-3/4" />
+                <div className="h-16 bg-slate-100 rounded" />
+                <div className="h-16 bg-slate-100 rounded" />
+              </div>
+            )}
+
+            {inspectError && (
+              <div className="p-2.5 rounded bg-rose-50 border border-rose-200 text-xs text-rose-800">
+                {inspectError}
+              </div>
+            )}
+
+            {!inspectLoading && inspection && (
+              <div className="space-y-4 text-xs">
+                {/* PostGIS Spatial Resolution */}
+                <div>
+                  <div className="flex items-center justify-between mb-1">
+                    <span className="font-semibold text-slate-800">PostGIS Spatial Resolution</span>
+                    <span className="text-[11px] font-medium text-amber-700">
+                      Demonstration Boundaries
+                    </span>
+                  </div>
+                  <div className="bg-slate-50 border border-slate-200 rounded p-2.5 space-y-1 text-slate-700">
+                    <div>
+                      Region:{' '}
+                      <strong>
+                        {inspection.postgis.containingRegion?.name ?? 'Outside mapped demo polygon'}
+                      </strong>
+                    </div>
+                    <div>
+                      Zone:{' '}
+                      <strong>
+                        {inspection.postgis.containingZone?.name ?? 'N/A'}
+                      </strong>
+                    </div>
+                    <div>
+                      Woreda:{' '}
+                      <strong>
+                        {inspection.postgis.containingWoreda?.name ??
+                          (inspection.postgis.nearestBoundary
+                            ? `Nearest: ${inspection.postgis.nearestBoundary.name} (${inspection.postgis.nearestBoundary.distance_km} km)`
+                            : 'N/A')}
+                      </strong>
+                    </div>
+                    {inspection.postgis.nearestBoundary && (
+                      <div className="text-[11px] text-slate-500 pt-1 border-t border-slate-200">
+                        Agro-Zone: {inspection.postgis.nearestBoundary.agro_zone} ·{' '}
+                        {inspection.postgis.nearestBoundary.elevation_m}m · Ref Crops:{' '}
+                        {inspection.postgis.nearestBoundary.primary_crops}
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                {/* NASA POWER Historical Climate */}
+                <div className="pt-3 border-t border-slate-100">
+                  <div className="flex items-center justify-between mb-1">
+                    <span className="font-semibold text-slate-800">NASA POWER Historical</span>
+                    <span
+                      className={`text-[11px] font-medium ${
+                        inspection.providers.nasaPower.available
+                          ? 'text-emerald-700'
+                          : 'text-rose-700'
+                      }`}
+                    >
+                      {inspection.providers.nasaPower.available
+                        ? 'Real External Data'
+                        : 'Unavailable'}
+                    </span>
+                  </div>
+                  {inspection.providers.nasaPower.available ? (
+                    <div className="grid grid-cols-2 gap-2 font-mono tabular-nums text-slate-800 bg-slate-50 border border-slate-200 rounded p-2.5">
+                      <div>
+                        <span className="block text-[10px] font-sans text-slate-500">
+                          30d Mean Temp
+                        </span>
+                        {inspection.providers.nasaPower.meanTempC} °C
+                      </div>
+                      <div>
+                        <span className="block text-[10px] font-sans text-slate-500">
+                          30d Total Rain
+                        </span>
+                        {inspection.providers.nasaPower.totalPrecipMm} mm
+                      </div>
+                      <div>
+                        <span className="block text-[10px] font-sans text-slate-500">
+                          Mean Humidity
+                        </span>
+                        {inspection.providers.nasaPower.meanHumidityPct}%
+                      </div>
+                      <div>
+                        <span className="block text-[10px] font-sans text-slate-500">
+                          Solar Radiation
+                        </span>
+                        {inspection.providers.nasaPower.meanSolarWm2} MJ/m²/d
+                      </div>
+                      <div className="col-span-2 font-sans text-[10px] text-slate-500 pt-1 border-t border-slate-200">
+                        {inspection.providers.nasaPower.provider} · Window:{' '}
+                        {inspection.providers.nasaPower.dataDateRange}
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="text-slate-500">
+                      {inspection.providers.nasaPower.error || 'NASA POWER unavailable'}
+                    </div>
+                  )}
+                </div>
+
+                {/* Open-Meteo Live 7-Day */}
+                <div className="pt-3 border-t border-slate-100">
+                  <div className="flex items-center justify-between mb-1">
+                    <span className="font-semibold text-slate-800">Open-Meteo 7-Day Forecast</span>
+                    <span
+                      className={`text-[11px] font-medium ${
+                        inspection.providers.openMeteo.available
+                          ? 'text-emerald-700'
+                          : 'text-rose-700'
+                      }`}
+                    >
+                      {inspection.providers.openMeteo.available
+                        ? 'Real External Data'
+                        : 'Unavailable'}
+                    </span>
+                  </div>
+                  {inspection.providers.openMeteo.available && (
+                    <div className="grid grid-cols-3 gap-2 font-mono tabular-nums text-slate-800 bg-slate-50 border border-slate-200 rounded p-2.5">
+                      <div>
+                        <span className="block text-[10px] font-sans text-slate-500">7d Rain</span>
+                        {inspection.providers.openMeteo.precip7dMm} mm
+                      </div>
+                      <div>
+                        <span className="block text-[10px] font-sans text-slate-500">7d ETo</span>
+                        {inspection.providers.openMeteo.et07dMm} mm
+                      </div>
+                      <div>
+                        <span className="block text-[10px] font-sans text-slate-500">Max T</span>
+                        {inspection.providers.openMeteo.meanMaxTempC} °C
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {/* ISRIC SoilGrids v2.0 */}
+                <div className="pt-3 border-t border-slate-100">
+                  <div className="flex items-center justify-between mb-1">
+                    <span className="font-semibold text-slate-800">ISRIC SoilGrids (0–5 cm)</span>
+                    <span
+                      className={`text-[11px] font-medium ${
+                        inspection.providers.soilGrids.available
+                          ? 'text-emerald-700'
+                          : 'text-amber-700'
+                      }`}
+                    >
+                      {inspection.providers.soilGrids.available
+                        ? 'Real External Data'
+                        : 'Pixel Masked / Unavailable'}
+                    </span>
+                  </div>
+                  {inspection.providers.soilGrids.available ? (
+                    <div className="grid grid-cols-2 gap-2 font-mono tabular-nums text-slate-800 bg-slate-50 border border-slate-200 rounded p-2.5">
+                      <div>
+                        <span className="block text-[10px] font-sans text-slate-500">
+                          Topsoil pH (H2O)
+                        </span>
+                        {inspection.providers.soilGrids.phWater ?? 'N/A'}
+                      </div>
+                      <div>
+                        <span className="block text-[10px] font-sans text-slate-500">
+                          Organic Carbon
+                        </span>
+                        {inspection.providers.soilGrids.socGPerKg ?? 'N/A'} g/kg
+                      </div>
+                      <div>
+                        <span className="block text-[10px] font-sans text-slate-500">Clay %</span>
+                        {inspection.providers.soilGrids.clayPct ?? 'N/A'}%
+                      </div>
+                      <div>
+                        <span className="block text-[10px] font-sans text-slate-500">Sand %</span>
+                        {inspection.providers.soilGrids.sandPct ?? 'N/A'}%
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="text-[11px] text-slate-500">
+                      {inspection.providers.soilGrids.error}
+                    </div>
+                  )}
+                </div>
+
+                {/* Explicit CHIRPS & EMI Authorization / Provenance Notice */}
+                <div className="pt-3 border-t border-slate-100 space-y-2 text-[11px]">
+                  <div className="p-2 rounded bg-slate-50 border border-slate-200">
+                    <div className="flex justify-between font-medium text-slate-800">
+                      <span>CHIRPS Rainfall Status</span>
+                      <span className="text-amber-700">
+                        {inspection.providers.chirps.available ? 'Real Feed' : 'Reference Fallback'}
+                      </span>
+                    </div>
+                    <p className="text-slate-600 mt-0.5">{inspection.providers.chirps.note}</p>
+                  </div>
+
+                  <div className="p-2 rounded bg-slate-50 border border-slate-200">
+                    <div className="flex justify-between font-medium text-slate-800">
+                      <span>Ethiopian Meteorological Institute (EMI)</span>
+                      <span
+                        className={
+                          inspection.providers.emi.available ? 'text-emerald-700' : 'text-rose-700'
+                        }
+                      >
+                        {inspection.providers.emi.available
+                          ? 'Authorized Feed'
+                          : 'Credentials Required'}
+                      </span>
+                    </div>
+                    <p className="text-slate-600 mt-0.5">{inspection.providers.emi.note}</p>
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Saved & Demonstration Farm Locations List */}
+          <div className="bg-white border border-slate-200 rounded-lg p-4 space-y-2.5">
+            <h3 className="text-sm font-semibold text-slate-900">
+              Farm Locations ({farms.length})
+            </h3>
+            <div className="divide-y divide-slate-100 max-h-60 overflow-y-auto">
+              {farms.map((farm) => (
+                <div
+                  key={farm.id}
+                  className="py-2 flex items-start justify-between gap-2 text-xs"
+                >
+                  <button
+                    type="button"
+                    onClick={() => {
+                      mapRef.current?.setView([farm.lat, farm.lon], 11);
+                      inspectPoint(farm.lat, farm.lon);
+                    }}
+                    className="text-left min-w-0 flex-1 hover:text-emerald-700"
+                  >
+                    <div className="font-medium text-slate-900 truncate">{farm.name}</div>
+                    <div className="text-[11px] text-slate-500">
+                      {farm.crop} · {farm.hectares} ha ·{' '}
+                      <span
+                        className={
+                          farm.is_demonstration ? 'text-amber-700 font-medium' : 'text-emerald-700 font-medium'
+                        }
+                      >
+                        {farm.is_demonstration ? 'Demo Plot' : 'Saved Farm'}
+                      </span>
+                    </div>
+                  </button>
+                  {!farm.is_demonstration && user && farm.owner_uid === user.uid && (
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteFarm(farm.id)}
+                      aria-label={`Delete ${farm.name}`}
+                      className="p-1 text-slate-400 hover:text-rose-700 shrink-0"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

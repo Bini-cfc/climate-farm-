@@ -1,0 +1,6 @@
+{
+  "name": "ClimateFarm AI",
+  "description": "Climate intelligence and smart agriculture decision platform for Ethiopia with Amharic, Afaan Oromo, Tigrinya, and English support.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
