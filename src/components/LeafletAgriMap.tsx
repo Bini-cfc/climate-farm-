@@ -26,7 +26,7 @@ interface AdminBoundaryRow {
   localNameAm: string;
   localNameOm: string;
   localNameTi: string;
-  level: 'region' | 'zone' | 'woreda';
+  level: 'region' | 'zone' | 'woreda' | 'town';
   parentCode: string | null;
   regionName: string;
   zoneName: string | null;
@@ -66,17 +66,33 @@ interface FarmLocationRow {
 interface InspectionResponse {
   coordinates: { lat: number; lon: number };
   inspectedAt: string;
+  resolvedAdmin?: {
+    regionName: string;
+    regionSource: 'osm+postgis' | 'postgis';
+    zoneName: string | null;
+    zoneStatus: 'known' | 'unknown';
+    zoneDisplay: string;
+    nearestTownName: string;
+    nearestTownDistanceKm: string | null;
+    osmSettlement: string | null;
+    osmWoreda: string | null;
+  };
   postgis: {
     containingRegion: { code: string; name: string; is_demo_boundary: boolean } | null;
+    resolvedRegion?: { code: string; name: string; is_demo_boundary: boolean } | null;
     containingZone: { code: string; name: string; agro_zone: string; elevation_m: number } | null;
-    containingWoreda: {
+    nearestTown?: {
       code: string;
       name: string;
+      region_name: string;
+      distance_km: string;
+      agro_zone: string;
+      elevation_m: number;
       dominant_soil: string;
       primary_crops: string;
-      ndvi_ref: number;
       drought_risk_class: string;
       annual_rain_ref_mm: number;
+      ndvi_ref: number;
     } | null;
     nearestBoundary: {
       code: string;
@@ -102,6 +118,14 @@ interface InspectionResponse {
     spatialEngine: string;
   };
   providers: {
+    nominatim?: {
+      available: boolean;
+      provider: string;
+      regionName: string | null;
+      settlementName: string | null;
+      woredaOrCounty: string | null;
+      osmZoneDistrict: string | null;
+    };
     nasaPower: NasaPowerSummary;
     soilGrids: SoilGridsSummary;
     openMeteo: {
@@ -211,6 +235,8 @@ export function LeafletAgriMap({ language }: LeafletAgriMapProps) {
   const boundaryLayerGroupRef = useRef<L.LayerGroup | null>(null);
   const farmLayerGroupRef = useRef<L.LayerGroup | null>(null);
   const inspectMarkerRef = useRef<L.CircleMarker | null>(null);
+  const inspectSeqRef = useRef<number>(0);
+  const inspectAbortRef = useRef<AbortController | null>(null);
 
   const [mobilePane, setMobilePane] = useState<MobilePane>('map');
   const [baseMap, setBaseMap] = useState<BaseMapId>('osm');
@@ -277,22 +303,37 @@ export function LeafletAgriMap({ language }: LeafletAgriMapProps) {
   }, []);
 
   const inspectPoint = useCallback(async (lat: number, lon: number) => {
+    const reqId = ++inspectSeqRef.current;
+    inspectAbortRef.current?.abort();
+    const controller = new AbortController();
+    inspectAbortRef.current = controller;
+
     setClickedCoords({ lat, lon });
     setInspectLoading(true);
     setInspectError(null);
     try {
       const res = await fetch(
-        `/api/spatial/inspect?lat=${lat.toFixed(5)}&lon=${lon.toFixed(5)}`
+        `/api/spatial/inspect?lat=${lat.toFixed(5)}&lon=${lon.toFixed(5)}`,
+        { signal: controller.signal }
       );
       const data = await res.json();
       if (!res.ok) {
         throw new Error(data.error || 'Failed to inspect coordinates');
       }
-      setInspection(data);
+      if (reqId === inspectSeqRef.current) {
+        setInspection(data);
+      }
     } catch (err) {
-      setInspectError(err instanceof Error ? err.message : 'Spatial inspection failed');
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        return;
+      }
+      if (reqId === inspectSeqRef.current) {
+        setInspectError(err instanceof Error ? err.message : 'Spatial inspection failed');
+      }
     } finally {
-      setInspectLoading(false);
+      if (reqId === inspectSeqRef.current) {
+        setInspectLoading(false);
+      }
     }
   }, []);
 
@@ -426,7 +467,7 @@ export function LeafletAgriMap({ language }: LeafletAgriMapProps) {
     }
   }, [mobilePane]);
 
-  // Render Boundary Polygons colored by active indicator layer
+  // Render All 14 Region Polygons + Ethiopian Reference Town Pins
   useEffect(() => {
     const group = boundaryLayerGroupRef.current;
     const map = mapRef.current;
@@ -442,36 +483,31 @@ export function LeafletAgriMap({ language }: LeafletAgriMapProps) {
       enabledLayers.crops;
 
     const targetCode = selectedWoredaCode || selectedZoneCode || selectedRegionCode;
-    const displayLevel: 'region' | 'zone' | 'woreda' = selectedWoredaCode
-      ? 'woreda'
-      : selectedZoneCode
-        ? 'zone'
-        : selectedRegionCode
-          ? 'zone'
-          : 'zone';
 
-    const visibleBoundaries = boundaries.filter((b) => {
-      if (targetCode && b.code === targetCode) return true;
-      if (selectedRegionCode && !selectedZoneCode && b.parentCode === selectedRegionCode) return true;
-      if (selectedZoneCode && !selectedWoredaCode && b.parentCode === selectedZoneCode) return true;
-      return !targetCode && b.level === displayLevel;
+    // Show all 14 Ethiopian regions as base polygons; overlay known zone or highlighted region
+    const polygonBoundaries = boundaries.filter((b) => {
+      if (b.level === 'region') return true;
+      if (b.level === 'zone' && (b.code === selectedZoneCode || b.parentCode === selectedRegionCode)) {
+        return true;
+      }
+      return false;
     });
 
-    for (const boundary of visibleBoundaries) {
+    for (const boundary of polygonBoundaries) {
       try {
         const parsedGeo = JSON.parse(boundary.geojson);
-        const isHighlighted = boundary.code === targetCode;
+        const isHighlighted = boundary.code === targetCode || boundary.code === selectedRegionCode;
         const fillColor = anyPolygonIndicatorEnabled
           ? getBoundaryColor(boundary, activeLegendLayer)
           : '#64748b';
 
         const layer = L.geoJSON(parsedGeo, {
           style: {
-            color: isHighlighted ? '#0f172a' : '#334155',
-            weight: isHighlighted ? 2.5 : 1.2,
+            color: isHighlighted ? '#0f172a' : '#475569',
+            weight: isHighlighted ? 2.4 : 1.1,
             fillColor,
-            fillOpacity: anyPolygonIndicatorEnabled ? (isHighlighted ? 0.45 : 0.28) : 0.08,
-            dashArray: boundary.isDemoBoundary && !isHighlighted ? '4 3' : undefined,
+            fillOpacity: anyPolygonIndicatorEnabled ? (isHighlighted ? 0.42 : 0.24) : 0.06,
+            dashArray: boundary.level === 'zone' ? '4 3' : undefined,
           },
         });
 
@@ -493,8 +529,6 @@ export function LeafletAgriMap({ language }: LeafletAgriMapProps) {
             setSelectedRegionCode(boundary.parentCode || '');
             setSelectedZoneCode(boundary.code);
             setSelectedWoredaCode('');
-          } else {
-            setSelectedWoredaCode(boundary.code);
           }
         });
 
@@ -502,6 +536,35 @@ export function LeafletAgriMap({ language }: LeafletAgriMapProps) {
       } catch {
         // Skip invalid GeoJSON
       }
+    }
+
+    // Render clickable reference town markers across all 14 Ethiopian regions
+    const townMarkers = boundaries.filter(
+      (b) =>
+        b.level === 'town' &&
+        (!selectedRegionCode || b.parentCode === selectedRegionCode)
+    );
+    for (const town of townMarkers) {
+      const isSelectedTown = town.code === selectedWoredaCode;
+      const marker = L.circleMarker([town.centroidLat, town.centroidLon], {
+        radius: isSelectedTown ? 6.5 : 3.8,
+        color: isSelectedTown ? '#0f172a' : '#ffffff',
+        weight: isSelectedTown ? 2 : 1.2,
+        fillColor: isSelectedTown ? '#0284c7' : '#334155',
+        fillOpacity: isSelectedTown ? 0.95 : 0.78,
+      });
+      marker.bindTooltip(
+        `<strong>${localBoundaryName(town, language)}</strong> (${town.regionName})<br/>${town.agroZone} · ${town.elevationM}m`,
+        { direction: 'top' }
+      );
+      marker.on('click', (e: L.LeafletMouseEvent) => {
+        L.DomEvent.stopPropagation(e);
+        setSelectedRegionCode(town.parentCode || '');
+        setSelectedZoneCode('');
+        setSelectedWoredaCode(town.code);
+        inspectPoint(town.centroidLat, town.centroidLon);
+      });
+      marker.addTo(group);
     }
   }, [
     boundaries,
@@ -565,7 +628,10 @@ export function LeafletAgriMap({ language }: LeafletAgriMapProps) {
   }, [clickedCoords]);
 
   const regions = useMemo(
-    () => boundaries.filter((b) => b.level === 'region'),
+    () =>
+      boundaries
+        .filter((b) => b.level === 'region')
+        .sort((a, b) => a.name.localeCompare(b.name)),
     [boundaries]
   );
   const zones = useMemo(
@@ -575,26 +641,31 @@ export function LeafletAgriMap({ language }: LeafletAgriMapProps) {
       ),
     [boundaries, selectedRegionCode]
   );
-  const woredas = useMemo(
+  const towns = useMemo(
     () =>
-      boundaries.filter(
-        (b) =>
-          b.level === 'woreda' &&
-          (!selectedZoneCode || b.parentCode === selectedZoneCode) &&
-          (!selectedRegionCode ||
-            zones.some((z) => z.code === b.parentCode))
-      ),
-    [boundaries, selectedZoneCode, selectedRegionCode, zones]
+      boundaries
+        .filter(
+          (b) =>
+            (b.level === 'town' || b.level === 'woreda') &&
+            (!selectedRegionCode || b.parentCode === selectedRegionCode) &&
+            (!selectedZoneCode || b.zoneName === zones.find((z) => z.code === selectedZoneCode)?.name)
+        )
+        .sort((a, b) => a.name.localeCompare(b.name)),
+    [boundaries, selectedRegionCode, selectedZoneCode, zones]
   );
 
   function focusBoundary(code: string) {
     const target = boundaries.find((b) => b.code === code);
     if (!target || !mapRef.current) return;
-    try {
-      const geoLayer = L.geoJSON(JSON.parse(target.geojson));
-      mapRef.current.fitBounds(geoLayer.getBounds(), { padding: [30, 30], maxZoom: 10 });
-    } catch {
-      mapRef.current.setView([target.centroidLat, target.centroidLon], 8);
+    if (target.level === 'town') {
+      mapRef.current.setView([target.centroidLat, target.centroidLon], 10);
+    } else {
+      try {
+        const geoLayer = L.geoJSON(JSON.parse(target.geojson));
+        mapRef.current.fitBounds(geoLayer.getBounds(), { padding: [24, 24], maxZoom: 9 });
+      } catch {
+        mapRef.current.setView([target.centroidLat, target.centroidLon], 8);
+      }
     }
     inspectPoint(target.centroidLat, target.centroidLon);
   }
@@ -662,7 +733,14 @@ export function LeafletAgriMap({ language }: LeafletAgriMapProps) {
       setFarmNotes('');
       setShowAddFarm(false);
       setFarmFormMsg(
-        `Saved to PostGIS${data.resolvedAdmin?.woreda ? ` (${data.resolvedAdmin.woreda})` : ''}.`
+        `Saved to PostGIS (${[
+          data.resolvedAdmin?.region,
+          data.resolvedAdmin?.nearestTown
+            ? `Near ${data.resolvedAdmin.nearestTown} (${data.resolvedAdmin.nearestTownDistanceKm} km)`
+            : null,
+        ]
+          .filter(Boolean)
+          .join(' · ')}).`
       );
       inspectPoint(clickedCoords.lat, clickedCoords.lon);
     } catch (err) {
@@ -797,20 +875,20 @@ export function LeafletAgriMap({ language }: LeafletAgriMapProps) {
             mobilePane === 'layers' ? 'block' : 'hidden lg:block'
           }`}
         >
-          {/* Cascading Administrative Boundary Selector */}
+          {/* Cascading Administrative Boundary & Nearest Town Selector */}
           <div className="bg-white border border-slate-200 rounded-lg p-4 space-y-3">
             <div>
               <h3 className="text-sm font-semibold text-slate-900">
-                Administrative Boundaries
+                Ethiopian Regions &amp; Nearest Town
               </h3>
-              <p className="text-[11px] text-amber-700 mt-0.5">
-                Demonstration boundary extents where mapped
+              <p className="text-[11px] text-slate-500 mt-0.5">
+                All 14 regions covered · Zones mostly unknown (nearest town fallback)
               </p>
             </div>
 
             <div>
               <label htmlFor="boundary-region" className="block text-xs font-medium text-slate-700 mb-1">
-                Region
+                Region ({regions.length})
               </label>
               <select
                 id="boundary-region"
@@ -820,7 +898,11 @@ export function LeafletAgriMap({ language }: LeafletAgriMapProps) {
                   setSelectedRegionCode(code);
                   setSelectedZoneCode('');
                   setSelectedWoredaCode('');
-                  if (code) focusBoundary(code);
+                  if (code) {
+                    focusBoundary(code);
+                  } else {
+                    mapRef.current?.setView([9.145, 40.4897], 6);
+                  }
                 }}
                 className="w-full rounded-md border border-slate-200 bg-white px-2.5 py-2 text-xs text-slate-900"
               >
@@ -835,7 +917,7 @@ export function LeafletAgriMap({ language }: LeafletAgriMapProps) {
 
             <div>
               <label htmlFor="boundary-zone" className="block text-xs font-medium text-slate-700 mb-1">
-                Zone
+                Zone <span className="text-[11px] font-normal text-amber-700">(mostly unknown)</span>
               </label>
               <select
                 id="boundary-zone"
@@ -848,7 +930,11 @@ export function LeafletAgriMap({ language }: LeafletAgriMapProps) {
                 }}
                 className="w-full rounded-md border border-slate-200 bg-white px-2.5 py-2 text-xs text-slate-900"
               >
-                <option value="">All Available Zones ({zones.length})</option>
+                <option value="">
+                  {zones.length > 0
+                    ? `Unknown — Nearest Town (${zones.length} known)`
+                    : 'Unknown (Nearest Town)'}
+                </option>
                 {zones.map((z) => (
                   <option key={z.code} value={z.code}>
                     {localBoundaryName(z, language)}
@@ -859,7 +945,7 @@ export function LeafletAgriMap({ language }: LeafletAgriMapProps) {
 
             <div>
               <label htmlFor="boundary-woreda" className="block text-xs font-medium text-slate-700 mb-1">
-                Woreda
+                Nearest Town / Center ({towns.length})
               </label>
               <select
                 id="boundary-woreda"
@@ -871,10 +957,10 @@ export function LeafletAgriMap({ language }: LeafletAgriMapProps) {
                 }}
                 className="w-full rounded-md border border-slate-200 bg-white px-2.5 py-2 text-xs text-slate-900"
               >
-                <option value="">All Available Woredas ({woredas.length})</option>
-                {woredas.map((w) => (
+                <option value="">All Towns in Selection ({towns.length})</option>
+                {towns.map((w) => (
                   <option key={w.code} value={w.code}>
-                    {localBoundaryName(w, language)}
+                    {localBoundaryName(w, language)} ({w.regionName.replace(' Region', '')})
                   </option>
                 ))}
               </select>
@@ -981,6 +1067,10 @@ export function LeafletAgriMap({ language }: LeafletAgriMapProps) {
                 <span className="inline-flex items-center gap-1">
                   <span className="w-2.5 h-2.5 rounded-full bg-amber-600 inline-block" />
                   Demo Plot
+                </span>
+                <span className="inline-flex items-center gap-1">
+                  <span className="w-2 h-2 rounded-full bg-slate-700 inline-block" />
+                  Town
                 </span>
               </div>
             </div>
@@ -1175,36 +1265,53 @@ export function LeafletAgriMap({ language }: LeafletAgriMapProps) {
 
             {!inspectLoading && inspection && (
               <div className="space-y-4 text-xs">
-                {/* PostGIS Spatial Resolution */}
+                {/* PostGIS + OSM Spatial Resolution */}
                 <div>
                   <div className="flex items-center justify-between mb-1">
-                    <span className="font-semibold text-slate-800">PostGIS Spatial Resolution</span>
-                    <span className="text-[11px] font-medium text-amber-700">
-                      Demonstration Boundaries
+                    <span className="font-semibold text-slate-800">Spatial Resolution (PostGIS + OSM)</span>
+                    <span className="text-[11px] font-medium text-emerald-700">
+                      All-Ethiopia Coverage
                     </span>
                   </div>
                   <div className="bg-slate-50 border border-slate-200 rounded p-2.5 space-y-1 text-slate-700">
                     <div>
                       Region:{' '}
                       <strong>
-                        {inspection.postgis.containingRegion?.name ?? 'Outside mapped demo polygon'}
+                        {inspection.resolvedAdmin?.regionName ??
+                          inspection.postgis.resolvedRegion?.name ??
+                          inspection.postgis.containingRegion?.name ??
+                          'Ethiopia'}
                       </strong>
                     </div>
                     <div>
                       Zone:{' '}
-                      <strong>
-                        {inspection.postgis.containingZone?.name ?? 'N/A'}
-                      </strong>
+                      {inspection.resolvedAdmin?.zoneStatus === 'known' ? (
+                        <strong>{inspection.resolvedAdmin.zoneDisplay}</strong>
+                      ) : (
+                        <span className="text-amber-800 font-medium">
+                          {inspection.resolvedAdmin?.zoneDisplay ??
+                            (inspection.postgis.nearestTown
+                              ? `Unknown — using nearest town (${inspection.postgis.nearestTown.name}, ${inspection.postgis.nearestTown.distance_km} km)`
+                              : 'Unknown — using nearest town')}
+                        </span>
+                      )}
                     </div>
                     <div>
-                      Woreda:{' '}
+                      Nearest Town:{' '}
                       <strong>
-                        {inspection.postgis.containingWoreda?.name ??
-                          (inspection.postgis.nearestBoundary
-                            ? `Nearest: ${inspection.postgis.nearestBoundary.name} (${inspection.postgis.nearestBoundary.distance_km} km)`
-                            : 'N/A')}
+                        {inspection.postgis.nearestTown
+                          ? `${inspection.postgis.nearestTown.name} (${inspection.postgis.nearestTown.distance_km} km)`
+                          : inspection.resolvedAdmin?.nearestTownName ?? 'N/A'}
                       </strong>
                     </div>
+                    {(inspection.resolvedAdmin?.osmSettlement || inspection.resolvedAdmin?.osmWoreda) && (
+                      <div className="text-[11px] text-slate-600">
+                        OSM Place:{' '}
+                        {[inspection.resolvedAdmin.osmSettlement, inspection.resolvedAdmin.osmWoreda]
+                          .filter(Boolean)
+                          .join(' · ')}
+                      </div>
+                    )}
                     {inspection.postgis.nearestBoundary && (
                       <div className="text-[11px] text-slate-500 pt-1 border-t border-slate-200">
                         Agro-Zone: {inspection.postgis.nearestBoundary.agro_zone} ·{' '}

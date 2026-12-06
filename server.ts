@@ -27,7 +27,9 @@ import {
 import {
   buildSpatialLayersMetadata,
   parseNasaPowerPayload,
+  parseNominatimPayload,
   parseSoilGridsPayload,
+  resolveAdminContext,
 } from './src/lib/climateProviders.ts';
 
 const PORT = 3000;
@@ -722,11 +724,15 @@ async function startServer() {
     const nasaEnd = '20251130';
     const nasaRangeLabel = '2025-11-01 to 2025-11-30';
 
-    const fetchWithTimeout = async (url: string, timeoutMs = 4500) => {
+    const fetchWithTimeout = async (
+      url: string,
+      timeoutMs = 4500,
+      headers?: Record<string, string>
+    ) => {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), timeoutMs);
       try {
-        const resp = await fetch(url, { signal: controller.signal });
+        const resp = await fetch(url, { signal: controller.signal, headers });
         if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
         return await resp.json();
       } finally {
@@ -735,7 +741,7 @@ async function startServer() {
     };
 
     try {
-      const [postgisRes, nasaRes, soilRes, openMeteoRes] = await Promise.allSettled([
+      const [postgisRes, nasaRes, soilRes, openMeteoRes, nominatimRes] = await Promise.allSettled([
         inspectPointInPostGIS(lat, lon),
         fetchWithTimeout(
           `https://power.larc.nasa.gov/api/temporal/daily/point?parameters=T2M,T2M_MAX,T2M_MIN,PRECTOTCORR,RH2M,ALLSKY_SFC_SW_DWN&community=AG&longitude=${lon.toFixed(4)}&latitude=${lat.toFixed(4)}&start=${nasaStart}&end=${nasaEnd}&format=JSON`,
@@ -749,11 +755,29 @@ async function startServer() {
           `https://api.open-meteo.com/v1/forecast?latitude=${lat.toFixed(4)}&longitude=${lon.toFixed(4)}&daily=temperature_2m_max,temperature_2m_min,precipitation_sum,et0_fao_evapotranspiration&timezone=Africa%2FAddis_Ababa&forecast_days=7`,
           4500
         ),
+        fetchWithTimeout(
+          `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${lat.toFixed(5)}&lon=${lon.toFixed(5)}&zoom=14&addressdetails=1&accept-language=en`,
+          3500,
+          { 'User-Agent': 'ClimateFarmAI/1.0 (ethiopia-agricultural-map)' }
+        ),
       ]);
 
       if (postgisRes.status === 'rejected') {
         throw postgisRes.reason;
       }
+
+      const nominatim =
+        nominatimRes.status === 'fulfilled'
+          ? parseNominatimPayload(nominatimRes.value)
+          : parseNominatimPayload(null);
+
+      const resolvedAdmin = resolveAdminContext({
+        postgisRegionName: postgisRes.value.resolvedRegion?.name ?? null,
+        postgisZoneName: postgisRes.value.containingZone?.name ?? null,
+        postgisNearestTownName: postgisRes.value.nearestTown?.name ?? null,
+        postgisNearestTownDistanceKm: postgisRes.value.nearestTown?.distance_km ?? null,
+        nominatim,
+      });
 
       const nasaPower =
         nasaRes.status === 'fulfilled'
@@ -815,8 +839,10 @@ async function startServer() {
       res.json({
         coordinates: { lat, lon },
         inspectedAt: fetchedAt,
+        resolvedAdmin,
         postgis: postgisRes.value,
         providers: {
+          nominatim,
           nasaPower,
           soilGrids,
           openMeteo: openMeteoSummary,

@@ -2,8 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   buildSpatialLayersMetadata,
+  normalizeEthiopiaRegionName,
   parseNasaPowerPayload,
+  parseNominatimPayload,
   parseSoilGridsPayload,
+  resolveAdminContext,
 } from './climateProviders';
 
 test('parseNasaPowerPayload filters -999 fill values and computes accurate averages and precipitation sum', () => {
@@ -65,3 +68,46 @@ test('buildSpatialLayersMetadata exposes all 5 toggleable layers with explicit p
     assert.ok(layer.legend.length >= 3);
   }
 });
+
+test('normalizeEthiopiaRegionName maps newer and chartered Ethiopian regions accurately', () => {
+  assert.equal(normalizeEthiopiaRegionName(null, 'ET-GA'), 'Gambela Region');
+  assert.equal(normalizeEthiopiaRegionName(null, 'ET-BE'), 'Benishangul-Gumuz Region');
+  assert.equal(normalizeEthiopiaRegionName(null, 'ET-DD'), 'Dire Dawa');
+  assert.equal(
+    normalizeEthiopiaRegionName('ማዕከላዊ ኢትዮጵያ ክልላዊ መንግስት Central Ethiopia Regional State', null),
+    'Central Ethiopia Region'
+  );
+  assert.equal(
+    normalizeEthiopiaRegionName('ደቡብ ኢትዮጵያ ክልላዊ መንግስት South Ethiopia Regional State', null),
+    'South Ethiopia Region'
+  );
+  assert.equal(
+    normalizeEthiopiaRegionName(null, 'ET-SW'),
+    "South West Ethiopia Peoples' Region"
+  );
+});
+
+test('resolveAdminContext falls back to Unknown Zone + Nearest Town across Ethiopian regions', () => {
+  const nom = parseNominatimPayload({
+    address: {
+      state: 'ጋምቤላ ሕዝቦች ክልል Gambela',
+      'ISO3166-2-lvl4': 'ET-GA',
+      county: 'Abobo Woreda',
+      country_code: 'et',
+    },
+  });
+  const resolved = resolveAdminContext({
+    postgisRegionName: 'Gambela Region',
+    postgisZoneName: null,
+    postgisNearestTownName: 'Abobo',
+    postgisNearestTownDistanceKm: '11.40',
+    nominatim: nom,
+  });
+
+  assert.equal(resolved.regionName, 'Gambela Region');
+  assert.equal(resolved.zoneStatus, 'unknown');
+  assert.equal(resolved.zoneDisplay, 'Unknown — using nearest town (Abobo, 11.40 km)');
+  assert.equal(resolved.nearestTownName, 'Abobo');
+  assert.equal(resolved.osmWoreda, 'Abobo Woreda');
+});
+

@@ -297,3 +297,160 @@ export function buildSpatialLayersMetadata(fetchedAt: string): SpatialLayerMetad
     },
   ];
 }
+
+export interface NominatimReverseSummary {
+  available: boolean;
+  provider: string;
+  regionName: string | null;
+  isoCode: string | null;
+  settlementName: string | null;
+  woredaOrCounty: string | null;
+  osmZoneDistrict: string | null;
+  displayName: string | null;
+}
+
+const ISO_TO_ETHIOPIA_REGION: Record<string, string> = {
+  'ET-AA': 'Addis Ababa',
+  'ET-AF': 'Afar Region',
+  'ET-AM': 'Amhara Region',
+  'ET-BE': 'Benishangul-Gumuz Region',
+  'ET-DD': 'Dire Dawa',
+  'ET-GA': 'Gambela Region',
+  'ET-HA': 'Harari Region',
+  'ET-OR': 'Oromia Region',
+  'ET-SI': 'Sidama Region',
+  'ET-SO': 'Somali Region',
+  'ET-SW': "South West Ethiopia Peoples' Region",
+  'ET-TI': 'Tigray Region',
+};
+
+export function normalizeEthiopiaRegionName(
+  rawState?: string | null,
+  isoCode?: string | null
+): string | null {
+  if (isoCode && ISO_TO_ETHIOPIA_REGION[isoCode.toUpperCase()]) {
+    return ISO_TO_ETHIOPIA_REGION[isoCode.toUpperCase()];
+  }
+  const s = (rawState ?? '').toLowerCase();
+  if (!s) return null;
+  if (s.includes('addis ababa') || s.includes('finfinnee')) return 'Addis Ababa';
+  if (s.includes('dire dawa') || s.includes('dirree dhawaa')) return 'Dire Dawa';
+  if (s.includes('harar')) return 'Harari Region';
+  if (s.includes('afar')) return 'Afar Region';
+  if (s.includes('amhara') || s.includes('amaaraa')) return 'Amhara Region';
+  if (s.includes('benishangul') || s.includes('gumuz')) return 'Benishangul-Gumuz Region';
+  if (s.includes('gambela')) return 'Gambela Region';
+  if (s.includes('oromia') || s.includes('oromiyaa')) return 'Oromia Region';
+  if (s.includes('sidama') || s.includes('sidaamaa')) return 'Sidama Region';
+  if (s.includes('somali') || s.includes('somaalee')) return 'Somali Region';
+  if (s.includes('tigray') || s.includes('tigraay')) return 'Tigray Region';
+  if (s.includes('south west ethiopia')) return "South West Ethiopia Peoples' Region";
+  if (s.includes('central ethiopia')) return 'Central Ethiopia Region';
+  if (s.includes('south ethiopia')) return 'South Ethiopia Region';
+  return null;
+}
+
+export function parseNominatimPayload(payload: unknown): NominatimReverseSummary {
+  try {
+    const obj = payload as {
+      name?: string;
+      display_name?: string;
+      address?: {
+        city?: string;
+        town?: string;
+        village?: string;
+        hamlet?: string;
+        suburb?: string;
+        county?: string;
+        state_district?: string;
+        state?: string;
+        country_code?: string;
+        'ISO3166-2-lvl4'?: string;
+      };
+    };
+    const addr = obj?.address;
+    if (!addr || (addr.country_code && addr.country_code.toLowerCase() !== 'et')) {
+      throw new Error('Outside Ethiopia or missing OSM address');
+    }
+
+    const isoCode = addr['ISO3166-2-lvl4'] ?? null;
+    const regionName = normalizeEthiopiaRegionName(addr.state, isoCode);
+    const settlementName =
+      addr.town ?? addr.city ?? addr.village ?? addr.hamlet ?? addr.suburb ?? null;
+
+    return {
+      available: true,
+      provider: 'OpenStreetMap Nominatim Reverse Geocode',
+      regionName,
+      isoCode,
+      settlementName,
+      woredaOrCounty: addr.county ?? null,
+      osmZoneDistrict: addr.state_district ?? null,
+      displayName: obj.display_name ?? null,
+    };
+  } catch {
+    return {
+      available: false,
+      provider: 'OpenStreetMap Nominatim Reverse Geocode',
+      regionName: null,
+      isoCode: null,
+      settlementName: null,
+      woredaOrCounty: null,
+      osmZoneDistrict: null,
+      displayName: null,
+    };
+  }
+}
+
+export interface ResolvedAdminLocation {
+  regionName: string;
+  regionSource: 'osm+postgis' | 'postgis';
+  zoneName: string | null;
+  zoneStatus: 'known' | 'unknown';
+  zoneDisplay: string;
+  nearestTownName: string;
+  nearestTownDistanceKm: string | null;
+  osmSettlement: string | null;
+  osmWoreda: string | null;
+}
+
+export function resolveAdminContext(input: {
+  postgisRegionName?: string | null;
+  postgisZoneName?: string | null;
+  postgisNearestTownName?: string | null;
+  postgisNearestTownDistanceKm?: string | null;
+  nominatim: NominatimReverseSummary;
+}): ResolvedAdminLocation {
+  const nearestTownName =
+    input.postgisNearestTownName ??
+    input.nominatim.settlementName ??
+    'Nearest Ethiopian Center';
+  const nearestTownDistanceKm = input.postgisNearestTownDistanceKm ?? null;
+
+  // Zones across Ethiopia are mostly unknown unless explicitly mapped in PostGIS
+  const zoneName = input.postgisZoneName ?? null;
+  const zoneStatus: 'known' | 'unknown' = zoneName ? 'known' : 'unknown';
+  const zoneDisplay = zoneName
+    ? zoneName
+    : `Unknown — using nearest town (${nearestTownName}${
+        nearestTownDistanceKm ? `, ${nearestTownDistanceKm} km` : ''
+      })`;
+
+  const regionName =
+    input.nominatim.regionName ??
+    input.postgisRegionName ??
+    'Ethiopia';
+
+  return {
+    regionName,
+    regionSource: input.nominatim.regionName ? 'osm+postgis' : 'postgis',
+    zoneName,
+    zoneStatus,
+    zoneDisplay,
+    nearestTownName,
+    nearestTownDistanceKm,
+    osmSettlement: input.nominatim.settlementName,
+    osmWoreda: input.nominatim.woredaOrCounty,
+  };
+}
+

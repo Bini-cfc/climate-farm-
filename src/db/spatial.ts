@@ -1,4 +1,4 @@
-import { eq } from 'drizzle-orm';
+import { eq, notInArray } from 'drizzle-orm';
 import { db, pool } from './index.ts';
 import { adminBoundaries, farmLocations, users } from './schema.ts';
 import { ETHIOPIA_BOUNDARY_SEEDS } from './ethiopiaBoundaries.ts';
@@ -10,8 +10,19 @@ export async function ensureSpatialSeeded(): Promise<void> {
   if (!seedPromise) {
     seedPromise = (async () => {
       try {
-        const existing = await db.select({ code: adminBoundaries.code }).from(adminBoundaries).limit(1);
-        if (existing.length === 0) {
+        // Sync all 14 Ethiopian regions, sparse known zones, and nationwide towns
+        const marker = await db
+          .select({ code: adminBoundaries.code })
+          .from(adminBoundaries)
+          .where(eq(adminBoundaries.code, 'ET-TOWN-ASOSA'))
+          .limit(1);
+
+        if (marker.length === 0) {
+          const validCodes = ETHIOPIA_BOUNDARY_SEEDS.map((s) => s.code);
+          await db
+            .delete(adminBoundaries)
+            .where(notInArray(adminBoundaries.code, validCodes));
+
           for (const item of ETHIOPIA_BOUNDARY_SEEDS) {
             await db
               .insert(adminBoundaries)
@@ -40,7 +51,33 @@ export async function ensureSpatialSeeded(): Promise<void> {
                 centroidGeom: { x: item.centroidLon, y: item.centroidLat },
                 geojson: item.geojson,
               })
-              .onConflictDoNothing();
+              .onConflictDoUpdate({
+                target: adminBoundaries.code,
+                set: {
+                  name: item.name,
+                  localNameAm: item.localNameAm,
+                  localNameOm: item.localNameOm,
+                  localNameTi: item.localNameTi,
+                  level: item.level,
+                  parentCode: item.parentCode,
+                  regionName: item.regionName,
+                  zoneName: item.zoneName,
+                  woredaName: item.woredaName,
+                  agroZone: item.agroZone,
+                  elevationM: item.elevationM,
+                  dominantSoil: item.dominantSoil,
+                  soilPh: item.soilPh,
+                  primaryCrops: item.primaryCrops,
+                  ndviRef: item.ndviRef,
+                  droughtRiskClass: item.droughtRiskClass,
+                  annualRainRefMm: item.annualRainRefMm,
+                  isDemoBoundary: true,
+                  centroidLat: item.centroidLat,
+                  centroidLon: item.centroidLon,
+                  centroidGeom: { x: item.centroidLon, y: item.centroidLat },
+                  geojson: item.geojson,
+                },
+              });
           }
         }
 
@@ -54,19 +91,19 @@ export async function ensureSpatialSeeded(): Promise<void> {
 
           const demoFarms = [
             {
-              name: 'Demo Cooperative Plot — Gozamin Teff',
+              name: 'Demo Cooperative Plot — Debre Markos Teff',
               crop: 'Teff (Quncho)',
               hectares: 2.5,
               soilType: 'Vertisol (Walka Clay)',
-              lat: 10.352,
-              lon: 37.734,
+              lat: 10.32,
+              lon: 37.76,
               regionCode: 'ET-AMH',
               zoneCode: 'ET-AMH-EGOJ',
-              woredaCode: 'ET-AMH-EGOJ-GOZ',
+              woredaCode: 'ET-TOWN-DM',
               notes: 'Demonstration reference plot for East Gojjam broad-bed furrow teff.',
             },
             {
-              name: 'Demo Cooperative Plot — Kersa Shade Coffee',
+              name: 'Demo Cooperative Plot — Jimma Shade Coffee',
               crop: 'Arabica Coffee',
               hectares: 1.8,
               soilType: 'Nitisol (Red Highland)',
@@ -74,7 +111,7 @@ export async function ensureSpatialSeeded(): Promise<void> {
               lon: 36.842,
               regionCode: 'ET-ORM',
               zoneCode: 'ET-ORM-JIM',
-              woredaCode: 'ET-ORM-JIM-KER',
+              woredaCode: 'ET-TOWN-JIMMA',
               notes: 'Demonstration reference plot for Jimma shaded Arabica coffee.',
             },
             {
@@ -85,8 +122,8 @@ export async function ensureSpatialSeeded(): Promise<void> {
               lat: 8.545,
               lon: 39.268,
               regionCode: 'ET-ORM',
-              zoneCode: 'ET-ORM-ESHE',
-              woredaCode: 'ET-ORM-ESHE-ADA',
+              zoneCode: null,
+              woredaCode: 'ET-TOWN-ADAMA',
               notes: 'Demonstration reference plot for Central Rift moisture conservation.',
             },
           ];
@@ -132,8 +169,8 @@ export async function listAdminBoundaries() {
 export async function inspectPointInPostGIS(lat: number, lon: number) {
   await ensureSpatialSeeded();
   try {
-    // PostGIS ST_Contains check on boundary GeoJSON + ST_Distance on geography centroid
-    const boundaryResult = await pool.query(
+    // 1. Check containing regions / sparse zones + closest region edge fallback
+    const adminResult = await pool.query(
       `
       SELECT
         code, name, local_name_am, local_name_om, local_name_ti,
@@ -146,19 +183,42 @@ export async function inspectPointInPostGIS(lat: number, lon: number) {
           ST_SetSRID(ST_MakePoint($1, $2), 4326)
         ) AS contains_point,
         ROUND((ST_Distance(
-          centroid_geom::geography,
+          ST_SetSRID(ST_GeomFromGeoJSON(geojson), 4326)::geography,
           ST_SetSRID(ST_MakePoint($1, $2), 4326)::geography
-        ) / 1000.0)::numeric, 2) AS distance_km
+        ) / 1000.0)::numeric, 2) AS edge_distance_km
       FROM admin_boundaries
+      WHERE level IN ('region', 'zone', 'woreda')
       ORDER BY
         contains_point DESC,
-        CASE level WHEN 'woreda' THEN 1 WHEN 'zone' THEN 2 ELSE 3 END ASC,
-        distance_km ASC
+        edge_distance_km ASC,
+        CASE level WHEN 'zone' THEN 1 ELSE 2 END ASC
       LIMIT 6
       `,
       [lon, lat]
     );
 
+    // 2. Always find nearest Ethiopian towns via PostGIS ST_Distance on geography
+    const townResult = await pool.query(
+      `
+      SELECT
+        code, name, local_name_am, local_name_om, local_name_ti,
+        level, parent_code, region_name, zone_name, woreda_name,
+        agro_zone, elevation_m, dominant_soil, soil_ph, primary_crops,
+        ndvi_ref, drought_risk_class, annual_rain_ref_mm, is_demo_boundary,
+        centroid_lat, centroid_lon,
+        ROUND((ST_Distance(
+          ST_SetSRID(centroid_geom, 4326)::geography,
+          ST_SetSRID(ST_MakePoint($1, $2), 4326)::geography
+        ) / 1000.0)::numeric, 2) AS distance_km
+      FROM admin_boundaries
+      WHERE level = 'town'
+      ORDER BY distance_km ASC
+      LIMIT 3
+      `,
+      [lon, lat]
+    );
+
+    // 3. Nearby farm locations within 200 km
     const nearbyFarmsResult = await pool.query(
       `
       SELECT
@@ -167,15 +227,15 @@ export async function inspectPointInPostGIS(lat: number, lon: number) {
         f.created_at,
         u.email AS owner_email,
         ROUND((ST_Distance(
-          f.location::geography,
+          ST_SetSRID(f.location, 4326)::geography,
           ST_SetSRID(ST_MakePoint($1, $2), 4326)::geography
         ) / 1000.0)::numeric, 2) AS distance_km
       FROM farm_locations f
       INNER JOIN users u ON f.user_id = u.id
       WHERE ST_DWithin(
-        f.location::geography,
+        ST_SetSRID(f.location, 4326)::geography,
         ST_SetSRID(ST_MakePoint($1, $2), 4326)::geography,
-        150000
+        200000
       )
       ORDER BY distance_km ASC
       LIMIT 8
@@ -183,19 +243,23 @@ export async function inspectPointInPostGIS(lat: number, lon: number) {
       [lon, lat]
     );
 
-    const rows = boundaryResult.rows;
-    const containingWoreda = rows.find((r) => r.contains_point && r.level === 'woreda') ?? null;
+    const rows = adminResult.rows;
+    const towns = townResult.rows;
     const containingZone = rows.find((r) => r.contains_point && r.level === 'zone') ?? null;
     const containingRegion = rows.find((r) => r.contains_point && r.level === 'region') ?? null;
-    const nearest = rows[0] ?? null;
+    const nearestRegion = rows.find((r) => r.level === 'region') ?? null;
+    const resolvedRegion = containingRegion ?? nearestRegion;
+    const nearestTown = towns[0] ?? null;
 
     return {
       containingRegion,
-      containingZone,
-      containingWoreda,
-      nearestBoundary: nearest,
+      resolvedRegion,
+      containingZone, // Usually null because Ethiopian zones are mostly unknown
+      nearestTown,
+      nearbyTowns: towns,
+      nearestBoundary: nearestTown ?? resolvedRegion ?? null,
       nearbyFarms: nearbyFarmsResult.rows,
-      spatialEngine: 'PostGIS ST_Contains + ST_Distance (EPSG:4326)',
+      spatialEngine: 'PostGIS ST_Contains + ST_Distance Nearest Town (EPSG:4326)',
     };
   } catch (error) {
     console.error('PostGIS spatial inspection failed:', error);
@@ -255,9 +319,9 @@ export async function createFarmLocation(params: {
         lat: params.lat,
         lon: params.lon,
         location: { x: params.lon, y: params.lat },
-        regionCode: spatialMatch.containingRegion?.code ?? null,
+        regionCode: spatialMatch.resolvedRegion?.code ?? null,
         zoneCode: spatialMatch.containingZone?.code ?? null,
-        woredaCode: spatialMatch.containingWoreda?.code ?? null,
+        woredaCode: spatialMatch.nearestTown?.code ?? null,
         isDemonstration: false,
         notes: params.notes ?? null,
       })
@@ -266,9 +330,10 @@ export async function createFarmLocation(params: {
     return {
       farm: inserted[0],
       resolvedAdmin: {
-        region: spatialMatch.containingRegion?.name ?? null,
+        region: spatialMatch.resolvedRegion?.name ?? null,
         zone: spatialMatch.containingZone?.name ?? null,
-        woreda: spatialMatch.containingWoreda?.name ?? null,
+        nearestTown: spatialMatch.nearestTown?.name ?? null,
+        nearestTownDistanceKm: spatialMatch.nearestTown?.distance_km ?? null,
       },
     };
   } catch (error) {
