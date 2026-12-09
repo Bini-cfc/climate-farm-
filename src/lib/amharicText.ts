@@ -108,11 +108,20 @@ const DROUGHT_STATUS_AM: Record<string, string> = {
   'Monitoring Only (Forecast Unavailable)': 'ክትትል ብቻ (ትንበያ አይገኝም)',
   'Normal soil moisture': 'መደበኛ የአፈር እርጥበት',
   'Dry soil': 'ደረቅ አፈር',
+  'Abnormally dry soil': 'ከመደበኛ በላይ ደረቅ አፈር',
   'Severely dry soil': 'እጅግ ደረቅ አፈር',
   'Wet soil': 'እርጥብ አፈር',
+  'Wet soil anomaly': 'ከመደበኛ በላይ እርጥብ አፈር',
   'Stressed vegetation': 'ጭንቀት ላይ ያለ እፅዋት',
+  'Below seasonal normal': 'ከወቅቱ መደበኛ በታች',
+  'Above seasonal normal': 'ከወቅቱ መደበኛ በላይ',
   'Healthy vegetation': 'ጤናማ እፅዋት',
   'Normal vegetation': 'መደበኛ እፅዋት',
+  'Hyper-arid': 'እጅግ ደረቅ ቆላ',
+  Arid: 'ደረቅ ቆላ',
+  'Semi-arid': 'ከፊል ደረቅ',
+  'Dry sub-humid': 'ከፊል እርጥበታማ',
+  Humid: 'እርጥበታማ',
   'Insufficient data': 'በቂ መረጃ የለም',
   'Rate limited': 'ጥያቄ በጊዜያዊነት ተገድቧል',
   'Service unavailable': 'አገልግሎቱ አይገኝም',
@@ -305,6 +314,9 @@ export function amMonthLabel(label: string | null | undefined): string {
     out = out.replace(new RegExp(`\\b${en}\\b`, 'g'), am);
   }
   return out
+    .replace(/Past 14d to/gi, 'ያለፉት 14 ቀናት እስከ')
+    .replace(/Past 60d to/gi, 'ያለፉት 60 ቀናት እስከ')
+    .replace(/\(0\.1° operational\) · Archive 429/gi, '(0.1° መለኪያ)')
     .replace(/\bto\b/gi, 'እስከ')
     .replace(/\band\b/gi, 'እና')
     .replace(/(\d+)\s*yrs?\b/gi, '$1 ዓመታት')
@@ -356,6 +368,101 @@ export function amDynamicSummary(text: string | null | undefined): string {
   }
 
   // Deterministic Amharic templates for common scientific dynamic summaries
+  const mSevereArid = t.match(
+    /Severe arid water-balance deficit \(([^)]+) mm rain vs ([^)]+) mm ET0 over (\d+) days; Aridity Index ([^)]+)\)(?: with critically dry soil \(([^)]+) m³\/m³\))?/i
+  );
+  if (mSevereArid) {
+    const soilPart = mSevereArid[5]
+      ? `፤ የአፈር እርጥበት በእጅጉ ደርቋል (${mSevereArid[5]} ሜ³/ሜ³)`
+      : '';
+    return `በደረቅ ቆላ ከባድ የውሃ እጥረት ተመዝግቧል (በ${mSevereArid[3]} ቀናት ${mSevereArid[1]} ሚሜ ዝናብ ከ${mSevereArid[2]} ሚሜ የትነት ፍላጎት ጋር፤ AI = ${mSevereArid[4]})${soilPart}።`;
+  }
+
+  const mActiveArid = t.match(
+    /Active arid-zone moisture deficit \(([^,]+), AI = ([^;]+); (\d+)-day P-ET0 = ([^)]+) mm\)(?: with latest month(?: water balance)? below normal \((SPI-1|SPEI-1) = ([^)]+)\))?/i
+  );
+  if (mActiveArid) {
+    const idxPart = mActiveArid[6]
+      ? `፤ የቅርብ ወር ሁኔታ ከመደበኛ በታች ነው (${mActiveArid[5].toUpperCase()} = ${mActiveArid[6]})`
+      : '';
+    return `በ${amDroughtStatus(mActiveArid[1])} አካባቢ ንቁ የእርጥበት እጥረት አለ (AI = ${mActiveArid[2]}፤ የ${mActiveArid[3]} ቀን P−ET₀ = ${mActiveArid[4]} ሚሜ)${idxPart}።`;
+  }
+
+  const mChronicArid = t.match(/Chronically arid pastoral climate \(annual AI = ([^,]+),/i);
+  if (mChronicArid) {
+    return `ቋሚ ደረቅ የአርብቶ አደር አየር ንብረት (ዓመታዊ AI = ${mChronicArid[1]}፣ ከፍተኛ የትነት ፍላጎት ከዝናብ አንጻር)፤ የእርጥበት ጭንቀት ስጋት ይቀጥላል።`;
+  }
+
+  const mAcuteEvap = t.match(
+    /Acute (\d+)-day evaporative water deficit in (.+?) zone \(([^)]+) mm rain vs ([^)]+) mm ET0; balance ([^)]+) mm\)/i
+  );
+  if (mAcuteEvap) {
+    return `በ${amDroughtStatus(mAcuteEvap[2])} ቀጠና ውስጥ ከባድ የ${mAcuteEvap[1]} ቀን የትነት የውሃ እጥረት ተከስቷል (${mAcuteEvap[3]} ሚሜ ዝናብ ከ${mAcuteEvap[4]} ሚሜ ET₀ ጋር፤ ልዩነት ${mAcuteEvap[5]} ሚሜ)።`;
+  }
+
+  const mPersist3m = t.match(/Persistent 3-month (.+?) deficit \(([^)]+)\)/i);
+  if (mPersist3m) {
+    return `ተከታታይ የ3 ወር የዝናብ እና የእርጥበት እጥረት ተመዝግቧል (${mPersist3m[2]})።`;
+  }
+
+  const mSingleMonth = t.match(
+    /Single-month rainfall anomaly detected \((SPI-1|SPEI-1) = ([^)]+)\).*SPI-3 = ([^)]+)\)/i
+  );
+  if (mSingleMonth) {
+    return `የአንድ ወር የዝናብ እጥረት ታይቷል (${mSingleMonth[1].toUpperCase()} = ${mSingleMonth[2]})፤ ሆኖም የ3 ወር ድምር ዝናብ ወደ መደበኛ የቀረበ ነው (SPI-3 = ${mSingleMonth[3]})።`;
+  }
+
+  const mCritSoil = t.match(
+    /Root-zone volumetric moisture is critically depleted \(([^)]+) m³\/m³\) under severe (\d+)-day evaporative deficit \(([^)]+) mm\)/i
+  );
+  if (mCritSoil) {
+    return `የሥር-ዞን የአፈር እርጥበት በእጅጉ ተሟጧል (${mCritSoil[1]} ሜ³/ሜ³)፤ በ${mCritSoil[2]} ቀን ከፍተኛ የትነት እጥረት ምክንያት (${mCritSoil[3]} ሚሜ)።`;
+  }
+
+  const mLowSoil = t.match(
+    /Root-zone volumetric moisture is abnormally low \(([^)]+) m³\/m³\) under (\d+)-day evaporative deficit \(([^)]+) mm\)/i
+  );
+  if (mLowSoil) {
+    return `የሥር-ዞን የአፈር እርጥበት ከመደበኛ በታች ዝቅ ብሏል (${mLowSoil[1]} ሜ³/ሜ³)፤ በ${mLowSoil[2]} ቀን የትነት እጥረት ምክንያት (${mLowSoil[3]} ሚሜ)።`;
+  }
+
+  const mSoilDelta = t.match(
+    /Root-zone soil moisture is ([^%]+%) relative to normal \(z = ([^)]+)\)(?: and MODIS NDVI is ([^.]+))?/i
+  );
+  if (mSoilDelta) {
+    const ndviPart = mSoilDelta[3] ? ` እና MODIS NDVI ${amDroughtStatus(mSoilDelta[3])} ነው` : '';
+    return `የሥር-ዞን የአፈር እርጥበት ከመደበኛው በ${mSoilDelta[1]} ያነሰ ነው (z = ${mSoilDelta[2]})${ndviPart}።`;
+  }
+
+  const mSoilNorm = t.match(/Root-zone soil moisture is within seasonal norms \(z = ([^,)]+)/i);
+  if (mSoilNorm) {
+    return `የሥር-ዞን የአፈር እርጥበት በወቅቱ መደበኛ ክልል ውስጥ ነው (z = ${mSoilNorm[1]})።`;
+  }
+
+  if (/Isolated root-zone moisture or canopy signal detected/i.test(t)) {
+    return 'ውስን የአፈር እርጥበት ወይም የእፅዋት ጭንቀት ምልክት ታይቷል፤ ሙሉ የድርቅ መገጣጠም ገና አልተረጋገጠም።';
+  }
+
+  const mHydroDeficit = t.match(
+    /Multi-month to 12-month accumulation shows prolonged basin moisture deficit \(([^)]+)\)/i
+  );
+  if (mHydroDeficit) {
+    return `የ6 እስከ 12 ወር ድምር ዝናብ እና እርጥበት ዘላቂ የተፋሰስ እጥረት ያሳያል (${mHydroDeficit[1]})።`;
+  }
+
+  const mHydroNorm = t.match(/6-to-12-month accumulated moisture remains (.+?) \(([^)]+)\)/i);
+  if (mHydroNorm) {
+    return `የ6 እስከ 12 ወር ድምር እርጥበት ${amDroughtStatus(mHydroNorm[1])} ነው (${mHydroNorm[2]})።`;
+  }
+
+  if (/Open-Meteo Archive rate-limited; SPEI and soil wetness baseline supplied by NASA POWER/i.test(t)) {
+    return 'የOpen-Meteo ታሪካዊ ማህደር በጊዜያዊነት ተገድቧል፤ SPEI እና የአፈር እርጥበት መነሻ ከNASA POWER MERRA-2 FAO-56 እና ከ0.1° የቅርብ መለኪያዎች ተሰልተዋል።';
+  }
+
+  if (/Climate observations and drought indices computed from NASA POWER FAO-56/i.test(t)) {
+    return 'የአየር ንብረት መረጃዎች እና የድርቅ ጠቋሚዎች ከNASA POWER FAO-56 የውሃ ሚዛን እና ከOpen-Meteo 0.1° የቅርብ መለኪያዎች ተሰልተዋል።';
+  }
+
   const mSpi3 = t.match(/3-month precipitation is (.+?) \(SPI-3 = ([^)]+)\) against the (.+?) baseline/i);
   if (mSpi3) {
     const baselineAm = mSpi3[3].replace(/(\d+)\s*yrs?\b/gi, '$1 ዓመታት');

@@ -3,19 +3,24 @@ import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 import { AlertTriangle } from 'lucide-react';
 import {
-  amDroughtStatus,
-  amDynamicSummary,
-  amHorizonLabel,
-  amMonthLabel,
-  amPlaceName,
-  amProviderLabel,
-} from '../lib/amharicText';
+  bi,
+  formatCoordsLabel,
+  txDroughtStatus,
+  txDynamicSummary,
+  txHorizonLabel,
+  txMonthLabel,
+  txPlaceName,
+  txProviderLabel,
+  type SiteLanguage,
+} from '../lib/bilingualText';
 import type { DatasetQualityReport } from '../lib/dataQuality';
 import type {
+  AridityAssessment,
   DailyArchivePoint,
   DroughtDataState,
   ModisNdviObservation,
   MultiTypeDroughtAssessment,
+  RecentWaterBalanceWindow,
   SoilMoistureAnomalyResult,
   SpeiIndicatorResult,
   SpiIndicatorResult,
@@ -56,6 +61,7 @@ interface DroughtStatusSummary {
   retryAfterSeconds: number | null;
   cachedAt: string | null;
   retainedPreviousValid: boolean;
+  retainedReason?: DroughtDataState;
   datasetCompleteness?: {
     completeMonthsCount: number;
     validSoilRootDays: number;
@@ -80,6 +86,8 @@ interface DroughtApiResponse {
       rootZone: SoilMoistureAnomalyResult;
     };
     vegetation: VegetationAnomalyResult;
+    aridity?: AridityAssessment;
+    recentWaterBalance?: RecentWaterBalanceWindow | null;
   };
   comparisons: {
     monthlyRainfall12m: MonthlyComparisonItem[];
@@ -112,6 +120,7 @@ interface AdminBoundaryMapRow extends SpatialBoundaryOption {
 }
 
 interface DroughtViewProps {
+  language: SiteLanguage;
   location: SharedLocationState;
   onChangeLocation: (next: SharedLocationState) => void;
   boundaries: SpatialBoundaryOption[];
@@ -164,7 +173,13 @@ function boundaryDroughtColor(riskClass: string): string {
   return '#15803d';
 }
 
-function StandardizedGaugeBar({ value }: { value: number | null }) {
+function StandardizedGaugeBar({
+  value,
+  language,
+}: {
+  value: number | null;
+  language: SiteLanguage;
+}) {
   const clamped = value !== null ? Math.max(-2.5, Math.min(2.5, value)) : 0;
   const pct = ((clamped + 2.5) / 5.0) * 100;
   const markerColor =
@@ -188,15 +203,21 @@ function StandardizedGaugeBar({ value }: { value: number | null }) {
         )}
       </div>
       <div className="flex justify-between text-[10px] font-mono text-slate-400 tabular-nums">
-        <span>−2.5 ደረቅ</span>
+        <span>−2.5 {bi(language, 'Dry', 'ደረቅ')}</span>
         <span>0.0</span>
-        <span>+2.5 እርጥብ</span>
+        <span>+2.5 {bi(language, 'Wet', 'እርጥብ')}</span>
       </div>
     </div>
   );
 }
 
-function OutlookBlock({ horizon }: { horizon: DroughtHorizonOutlook }) {
+function OutlookBlock({
+  horizon,
+  language,
+}: {
+  horizon: DroughtHorizonOutlook;
+  language: SiteLanguage;
+}) {
   const prob = horizon.droughtProbabilityPct;
   const barTone =
     prob === null
@@ -212,14 +233,15 @@ function OutlookBlock({ horizon }: { horizon: DroughtHorizonOutlook }) {
       <div className="flex flex-wrap items-baseline justify-between gap-2">
         <div>
           <h3 className="text-sm font-semibold text-slate-900">
-            {amHorizonLabel(horizon.horizonLabel)}
+            {txHorizonLabel(language, horizon.horizonLabel)}
           </h3>
           <div className="text-[11px] font-mono text-slate-500">
-            {amMonthLabel(horizon.targetPeriodLabel)} · {amHorizonLabel(horizon.forecastMode)}
+            {txMonthLabel(language, horizon.targetPeriodLabel)} ·{' '}
+            {txHorizonLabel(language, horizon.forecastMode)}
           </div>
         </div>
         <span className={`text-xs font-semibold ${droughtToneClass(horizon.riskTier)}`}>
-          {amDroughtStatus(horizon.riskTier)}
+          {txDroughtStatus(language, horizon.riskTier)}
         </span>
       </div>
 
@@ -231,10 +253,10 @@ function OutlookBlock({ horizon }: { horizon: DroughtHorizonOutlook }) {
               <span className="text-xs text-slate-500 ml-1.5">P(SPI-3 ≤ −1.0)</span>
             </div>
             <div className="text-xs text-slate-600">
-              ክልል:{' '}
+              {bi(language, 'Range:', 'ክልል:')}{' '}
               {horizon.uncertaintyRangePct
                 ? `${horizon.uncertaintyRangePct[0]}%–${horizon.uncertaintyRangePct[1]}%`
-                : 'አይገኝም'}
+                : bi(language, 'Unavailable', 'አይገኝም')}
             </div>
           </div>
 
@@ -246,40 +268,45 @@ function OutlookBlock({ horizon }: { horizon: DroughtHorizonOutlook }) {
               />
             </div>
             <div className="flex justify-between text-[10px] font-mono text-slate-400">
-              <span>0% ዝቅተኛ</span>
-              <span>20% ክትትል</span>
-              <span>55%+ ከፍተኛ</span>
+              <span>0% {bi(language, 'Low', 'ዝቅተኛ')}</span>
+              <span>20% {bi(language, 'Watch', 'ክትትል')}</span>
+              <span>55%+ {bi(language, 'High', 'ከፍተኛ')}</span>
             </div>
           </div>
 
           <p className="text-xs text-slate-600">
-            {amDynamicSummary(horizon.drivers[0] ?? horizon.evaporativeDemandSignal)}
+            {txDynamicSummary(language, horizon.drivers[0] ?? horizon.evaporativeDemandSignal)}
           </p>
         </>
       ) : (
-        <p className="text-xs text-slate-600">{amDynamicSummary(horizon.limitationNote)}</p>
+        <p className="text-xs text-slate-600">{txDynamicSummary(language, horizon.limitationNote)}</p>
       )}
     </div>
   );
 }
 
-const WMO_SPI_TABLE = [
-  { range: '≥ +2.00', label: 'እጅግ ከባድ እርጥብ' },
-  { range: '+1.50 እስከ +1.99', label: 'ከባድ እርጥብ' },
-  { range: '+1.00 እስከ +1.49', label: 'መካከለኛ እርጥብ' },
-  { range: '−0.99 እስከ +0.99', label: 'መደበኛ ሁኔታ' },
-  { range: '−1.00 እስከ −1.49', label: 'መካከለኛ ድርቅ' },
-  { range: '−1.50 እስከ −1.99', label: 'ከባድ ድርቅ' },
-  { range: '≤ −2.00', label: 'እጅግ ከባድ ድርቅ' },
-];
+function getWmoSpiTable(language: SiteLanguage) {
+  return [
+    { range: '≥ +2.00', label: bi(language, 'Extremely Wet', 'እጅግ ከባድ እርጥብ') },
+    { range: bi(language, '+1.50 to +1.99', '+1.50 እስከ +1.99'), label: bi(language, 'Very Wet', 'ከባድ እርጥብ') },
+    { range: bi(language, '+1.00 to +1.49', '+1.00 እስከ +1.49'), label: bi(language, 'Moderately Wet', 'መካከለኛ እርጥብ') },
+    { range: bi(language, '−0.99 to +0.99', '−0.99 እስከ +0.99'), label: bi(language, 'Near Normal', 'መደበኛ ሁኔታ') },
+    { range: bi(language, '−1.00 to −1.49', '−1.00 እስከ −1.49'), label: bi(language, 'Moderate Drought', 'መካከለኛ ድርቅ') },
+    { range: bi(language, '−1.50 to −1.99', '−1.50 እስከ −1.99'), label: bi(language, 'Severe Drought', 'ከባድ ድርቅ') },
+    { range: '≤ −2.00', label: bi(language, 'Extreme Drought', 'እጅግ ከባድ ድርቅ') },
+  ];
+}
 
 export function DroughtView({
+  language,
   location,
   onChangeLocation,
   boundaries,
 }: DroughtViewProps) {
   const onChangeLocationRef = useRef(onChangeLocation);
   onChangeLocationRef.current = onChangeLocation;
+  const languageRef = useRef<SiteLanguage>(language);
+  languageRef.current = language;
 
   const [data, setData] = useState<DroughtApiResponse | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
@@ -336,7 +363,7 @@ export function DroughtView({
           const res = await fetch(url, { signal });
           const json = (await res.json()) as DroughtApiResponse;
           if (!res.ok || json.unavailable) {
-            const err = new Error(json.error || `የድርቅ መረጃ HTTP ${res.status}`) as Error & {
+            const err = new Error(json.error || `Drought Monitor HTTP ${res.status}`) as Error & {
               statusCode?: number;
               statusState?: DroughtDataState;
               retryAfterSeconds?: number | null;
@@ -363,8 +390,6 @@ export function DroughtView({
                   overallState: 'cached',
                   retainedPreviousValid: false,
                   cachedAt: new Date(cachedAtMs).toISOString(),
-                  statusMessage:
-                    'ቀደም ሲል የተገኙ ትክክለኛ የአየር ንብረት እና የድርቅ መረጃዎች እየታዩ ናቸው።',
                 }
               : undefined,
           });
@@ -391,7 +416,7 @@ export function DroughtView({
           const msg =
             typedErr instanceof Error
               ? typedErr.message
-              : 'ውጫዊ የመረጃ ምንጭ ለጊዜው አይገኝም።';
+              : 'External climate data source is temporarily unavailable.';
 
           if (previousValid) {
             setErrorState(null);
@@ -403,8 +428,8 @@ export function DroughtView({
                     ...previousValid.status,
                     overallState: 'cached',
                     retainedPreviousValid: true,
+                    retainedReason: errState,
                     retryAfterSeconds: typedErr.retryAfterSeconds ?? null,
-                    statusMessage: `${errState === 'rate_limited' ? 'ቀጥታ ማደስ ተገድቧል' : 'ቀጥታ ማደስ አልተሳካም'}፤ ቀደም ሲል የተገኙ መረጃዎች እየታዩ ናቸው።`,
                   }
                 : undefined,
             });
@@ -432,7 +457,7 @@ export function DroughtView({
           );
           const json = (await res.json()) as DroughtOutlookApiResponse;
           if (!res.ok || json.unavailable || !json.outlook) {
-            throw new Error(json.error || `የድርቅ ትንበያ HTTP ${res.status}`);
+            throw new Error(json.error || `Drought Outlook HTTP ${res.status}`);
           }
           return { okToCache: true, data: json };
         },
@@ -457,7 +482,9 @@ export function DroughtView({
             setOutlookData({ ...prev, cached: true });
             return;
           }
-          setOutlookError(err instanceof Error ? err.message : 'የወደፊት የድርቅ ትንበያ አይገኝም።');
+          setOutlookError(
+            err instanceof Error ? err.message : 'Future drought outlook is unavailable.'
+          );
           setOutlookData(null);
         },
       });
@@ -522,7 +549,7 @@ export function DroughtView({
         regionCode: '',
         zoneCode: '',
         woredaCode: '',
-        label: `${lat.toFixed(4)}°ሰ, ${lon.toFixed(4)}°ም`,
+        label: formatCoordsLabel(languageRef.current, lat, lon, 4),
       });
     });
 
@@ -561,6 +588,10 @@ export function DroughtView({
       try {
         const parsed = JSON.parse(boundary.geojson);
         const isSelected = boundary.code === location.regionCode;
+        const displayName =
+          language === 'am'
+            ? boundary.localNameAm || txPlaceName('am', boundary.name, boundaries)
+            : txPlaceName('en', boundary.name, boundaries);
         const layer = L.geoJSON(parsed, {
           style: {
             color: isSelected ? '#0f172a' : '#475569',
@@ -570,7 +601,10 @@ export function DroughtView({
           },
         });
         layer.bindTooltip(
-          `<strong>${boundary.localNameAm || amPlaceName(boundary.name, boundaries)}</strong> · የድርቅ ስጋት: ${amDroughtStatus(boundary.droughtRiskClass)}`,
+          `<strong>${displayName}</strong> · ${bi(language, 'Drought Risk', 'የድርቅ ስጋት')}: ${txDroughtStatus(
+            language,
+            boundary.droughtRiskClass
+          )}`,
           { sticky: true }
         );
         layer.on('click', (e: L.LeafletMouseEvent) => {
@@ -581,7 +615,7 @@ export function DroughtView({
             regionCode: boundary.code,
             zoneCode: '',
             woredaCode: '',
-            label: boundary.localNameAm || amPlaceName(boundary.name, boundaries),
+            label: displayName,
           });
         });
         layer.addTo(group);
@@ -593,6 +627,10 @@ export function DroughtView({
     const towns = mapBoundaries.filter((b) => b.level === 'town');
     for (const town of towns) {
       const isSelected = town.code === location.woredaCode;
+      const townName =
+        language === 'am'
+          ? town.localNameAm || txPlaceName('am', town.name, boundaries)
+          : txPlaceName('en', town.name, boundaries);
       const marker = L.circleMarker([town.centroidLat, town.centroidLon], {
         radius: isSelected ? 6 : 3.5,
         color: '#ffffff',
@@ -601,7 +639,11 @@ export function DroughtView({
         fillOpacity: 0.92,
       });
       marker.bindTooltip(
-        `${town.localNameAm || amPlaceName(town.name, boundaries)} · ${amDroughtStatus(town.droughtRiskClass)} ስጋት`,
+        `${townName} · ${txDroughtStatus(language, town.droughtRiskClass)} ${bi(
+          language,
+          'risk',
+          'ስጋት'
+        )}`,
         { direction: 'top' }
       );
       marker.on('click', (e: L.LeafletMouseEvent) => {
@@ -612,12 +654,16 @@ export function DroughtView({
           regionCode: town.parentCode ?? '',
           zoneCode: '',
           woredaCode: town.code,
-          label: `${town.localNameAm || amPlaceName(town.name, boundaries)}፣ ${amPlaceName(town.regionName, boundaries)}`,
+          label: `${townName}${bi(language, ', ', '፣ ')}${txPlaceName(
+            language,
+            town.regionName,
+            boundaries
+          )}`,
         });
       });
       marker.addTo(group);
     }
-  }, [mapBoundaries, location.regionCode, location.woredaCode, mapReady, boundaries]);
+  }, [mapBoundaries, location.regionCode, location.woredaCode, mapReady, boundaries, language]);
 
   useEffect(() => {
     const map = mapRef.current;
@@ -682,31 +728,42 @@ export function DroughtView({
 
   const stateBadgeLabel =
     overallState === 'rate_limited'
-      ? 'የጥያቄ ገደብ'
+      ? bi(language, 'Rate Limited', 'የጥያቄ ገደብ')
       : overallState === 'service_unavailable'
-        ? 'አይገኝም'
+        ? bi(language, 'Unavailable', 'አይገኝም')
         : overallState === 'insufficient_data'
-          ? 'ያልተሟላ መረጃ'
-          : 'የተቀመጠ መረጃ';
+          ? bi(language, 'Insufficient Data', 'ያልተሟላ መረጃ')
+          : bi(language, 'Cached Data', 'የተቀመጠ መረጃ');
+
+  const mmUnit = bi(language, 'mm', 'ሚሜ');
+  const unavailLabel = bi(language, 'Unavailable', 'አይገኝም');
+  const wmoTable = getWmoSpiTable(language);
 
   return (
     <div className="space-y-6">
       {/* Header */}
       <div className="flex flex-wrap items-baseline justify-between gap-2">
         <div>
-          <h1 className="text-xl font-semibold text-slate-900">የድርቅ ክትትል እና ትንበያ</h1>
+          <h1 className="text-xl font-semibold text-slate-900">
+            {bi(language, 'Drought Monitoring & Outlook', 'የድርቅ ክትትል እና ትንበያ')}
+          </h1>
           <p className="text-xs text-slate-500 mt-0.5">
-            የተመዘገበ የድርቅ ሁኔታ (SPI፣ የአፈር እርጥበት) ከ1-ወር እና 3-ወር የወደፊት የድርቅ እድል ትንበያ ተለይቶ ቀርቧል።
+            {bi(
+              language,
+              'Observed drought conditions (SPI, root-zone soil moisture) separated from 1-month and 3-month drought probability outlooks.',
+              'የተመዘገበ የድርቅ ሁኔታ (SPI፣ የአፈር እርጥበት) ከ1-ወር እና 3-ወር የወደፊት የድርቅ እድል ትንበያ ተለይቶ ቀርቧል።'
+            )}
           </p>
         </div>
         {data && (
           <span className="text-xs font-mono text-slate-500 tabular-nums">
-            ተሻሽሏል {data.retrievedAt.slice(0, 16).replace('T', ' ')} UTC
+            {bi(language, 'Updated', 'ተሻሽሏል')} {data.retrievedAt.slice(0, 16).replace('T', ' ')} UTC
           </span>
         )}
       </div>
 
       <CompactLocationBar
+        language={language}
         location={location}
         onChangeLocation={onChangeLocation}
         verifiedLocation={data?.location ?? null}
@@ -727,7 +784,19 @@ export function DroughtView({
           }`}
         >
           <span className="font-medium">{stateBadgeLabel}:</span>{' '}
-          {amDynamicSummary(data.status.statusMessage)}
+          {data.status.retainedPreviousValid
+            ? data.status.retainedReason === 'rate_limited'
+              ? bi(
+                  language,
+                  'Live refresh is temporarily rate-limited; displaying previously fetched climate records.',
+                  'ቀጥታ ማደስ ተገድቧል፤ ቀደም ሲል የተገኙ መረጃዎች እየታዩ ናቸው።'
+                )
+              : bi(
+                  language,
+                  'Live refresh failed; displaying previously fetched climate records.',
+                  'ቀጥታ ማደስ አልተሳካም፤ ቀደም ሲል የተገኙ መረጃዎች እየታዩ ናቸው።'
+                )
+            : txDynamicSummary(language, data.status.statusMessage)}
         </div>
       )}
 
@@ -760,12 +829,18 @@ export function DroughtView({
             <div>
               <h2 className="text-sm font-semibold text-slate-900">
                 {errorState.state === 'rate_limited'
-                  ? 'ጥያቄ በጊዜያዊነት ተገድቧል: ታሪካዊ ማህደር'
-                  : 'የድርቅ ክትትል መረጃ አይገኝም'}
+                  ? bi(language, 'Rate Limited: Historical Archive', 'ጥያቄ በጊዜያዊነት ተገድቧል: ታሪካዊ ማህደር')
+                  : bi(language, 'Drought Monitoring Data Unavailable', 'የድርቅ ክትትል መረጃ አይገኝም')}
               </h2>
               <p className="text-xs text-slate-600 mt-1">
-                {amDynamicSummary(errorState.message)}
-                {errorState.retryAfterSeconds ? ` (በ ~${errorState.retryAfterSeconds} ሰከንድ ይሞክሩ)` : ''}
+                {txDynamicSummary(language, errorState.message)}
+                {errorState.retryAfterSeconds
+                  ? bi(
+                      language,
+                      ` (retry in ~${errorState.retryAfterSeconds}s)`,
+                      ` (በ ~${errorState.retryAfterSeconds} ሰከንድ ይሞክሩ)`
+                    )
+                  : ''}
               </p>
             </div>
           </div>
@@ -774,7 +849,7 @@ export function DroughtView({
             onClick={() => loadDroughtAll(location.lat, location.lon, { forceRefresh: true, immediate: true })}
             className="px-3.5 py-1.5 rounded bg-emerald-800 text-white text-xs font-medium hover:bg-emerald-900"
           >
-            እንደገና ሞክር
+            {bi(language, 'Retry', 'እንደገና ሞክር')}
           </button>
         </div>
       )}
@@ -785,23 +860,55 @@ export function DroughtView({
           <div className="grid grid-cols-1 lg:grid-cols-3 border border-slate-200 rounded-md divide-y lg:divide-y-0 lg:divide-x divide-slate-200 bg-white">
             {/* 1. Current Drought Classification */}
             <div className="p-4 sm:p-5 space-y-1.5">
-              <div className="text-xs text-slate-500">የአሁኑ የድርቅ ምደባ · የተመዘገበ</div>
-              <div className={`text-2xl font-semibold ${droughtToneClass(data.assessment.meteorological.status)}`}>
-                {amDroughtStatus(data.assessment.meteorological.status)}
-              </div>
-              <p className="text-xs text-slate-600 leading-relaxed">
-                {amDynamicSummary(data.assessment.meteorological.summary)}
-              </p>
-              <div className="text-[11px] font-mono text-slate-500">
-                የግብርና: {amDroughtStatus(data.assessment.agricultural.status)} · የውሃ: {amDroughtStatus(data.assessment.hydrological.status)}
-              </div>
+              {(() => {
+                const headline = data.assessment.overall ?? data.assessment.meteorological;
+                return (
+                  <>
+                    <div className="text-xs text-slate-500">
+                      {bi(language, 'Current Drought Classification · Observed', 'የአሁኑ የድርቅ ምደባ · የተመዘገበ')}
+                    </div>
+                    <div className={`text-2xl font-semibold ${droughtToneClass(headline.status)}`}>
+                      {txDroughtStatus(language, headline.status)}
+                    </div>
+                    <p className="text-xs text-slate-600 leading-relaxed">
+                      {txDynamicSummary(language, headline.summary)}
+                    </p>
+                    <div className="text-[11px] font-mono text-slate-500">
+                      {bi(language, 'Meteorological:', 'የዝናብ:')}{' '}
+                      {txDroughtStatus(language, data.assessment.meteorological.status)} ·{' '}
+                      {bi(language, 'Agricultural:', 'የግብርና:')}{' '}
+                      {txDroughtStatus(language, data.assessment.agricultural.status)} ·{' '}
+                      {bi(language, 'Hydrological:', 'የውሃ:')}{' '}
+                      {txDroughtStatus(language, data.assessment.hydrological.status)}
+                    </div>
+                    {data.indicators.aridity?.available && (
+                      <div className="text-[11px] font-mono text-slate-500">
+                        {txDroughtStatus(language, data.indicators.aridity.classification)} (AI ={' '}
+                        {data.indicators.aridity.aridityIndex})
+                        {data.indicators.recentWaterBalance?.balanceMm !== null &&
+                        data.indicators.recentWaterBalance?.balanceMm !== undefined
+                          ? ` · ${bi(language, '60d P−ET₀:', '60ቀን P−ET₀:')} ${
+                              data.indicators.recentWaterBalance.balanceMm
+                            } ${mmUnit}`
+                          : ''}
+                      </div>
+                    )}
+                  </>
+                );
+              })()}
             </div>
 
             {/* 2. Interactive SPI Selector (SPI-3 / SPI-6 / SPI-12) */}
             <div className="p-4 sm:p-5 space-y-2.5">
               <div className="flex items-center justify-between gap-2">
-                <span className="text-xs text-slate-500">መደበኛ የዝናብ መረጃ ጠቋሚ</span>
-                <div className="inline-flex items-center border border-slate-200 rounded p-0.5" role="group" aria-label="የSPI ጊዜ መምረጫ">
+                <span className="text-xs text-slate-500">
+                  {bi(language, 'Standardized Precipitation Index', 'መደበኛ የዝናብ መረጃ ጠቋሚ')}
+                </span>
+                <div
+                  className="inline-flex items-center border border-slate-200 rounded p-0.5"
+                  role="group"
+                  aria-label={bi(language, 'SPI timescale selector', 'የSPI ጊዜ መምረጫ')}
+                >
                   {([3, 6, 12] as const).map((m) => (
                     <button
                       key={m}
@@ -825,14 +932,20 @@ export function DroughtView({
                     <span className="text-2xl font-semibold text-slate-900">
                       {activeSpi.value !== null ? activeSpi.value.toFixed(2) : '—'}
                     </span>
-                    <span className={`text-xs font-sans font-semibold ${droughtToneClass(activeSpi.droughtCategory ?? activeSpi.classification)}`}>
-                      {amDroughtStatus(activeSpi.droughtCategory ?? activeSpi.classification)}
+                    <span
+                      className={`text-xs font-sans font-semibold ${droughtToneClass(
+                        activeSpi.droughtCategory ?? activeSpi.classification
+                      )}`}
+                    >
+                      {txDroughtStatus(language, activeSpi.droughtCategory ?? activeSpi.classification)}
                     </span>
                   </div>
-                  <StandardizedGaugeBar value={activeSpi.value} />
+                  <StandardizedGaugeBar value={activeSpi.value} language={language} />
                   <div className="flex justify-between text-[11px] font-mono text-slate-500 tabular-nums">
                     <span>
-                      {activeSpi.observedAccumulatedMm ?? '—'} ሚሜ ከ {activeSpi.baselineMeanMm ?? '—'} ሚሜ ጋር
+                      {activeSpi.observedAccumulatedMm ?? '—'} {mmUnit} {bi(language, 'vs.', 'ከ')}{' '}
+                      {activeSpi.baselineMeanMm ?? '—'} {mmUnit}
+                      {language === 'am' ? ' ጋር' : ''}
                     </span>
                     <span>
                       {activeSpi.anomalyPct !== null
@@ -843,38 +956,54 @@ export function DroughtView({
                 </>
               ) : (
                 <p className="text-xs text-slate-500">
-                  {activeSpi?.reason ? amDynamicSummary(activeSpi.reason) : 'SPI አይገኝም።'}
+                  {activeSpi?.reason
+                    ? txDynamicSummary(language, activeSpi.reason)
+                    : bi(language, 'SPI unavailable.', 'SPI አይገኝም።')}
                 </p>
               )}
             </div>
 
             {/* 3. Root-Zone Soil Moisture Status */}
             <div className="p-4 sm:p-5 space-y-1.5">
-              <div className="text-xs text-slate-500">የሥር-ዞን የአፈር እርጥበት (7–28 ሴሜ)</div>
+              <div className="text-xs text-slate-500">
+                {bi(language, 'Root-Zone Soil Moisture (7–28 cm)', 'የሥር-ዞን የአፈር እርጥበት (7–28 ሴሜ)')}
+              </div>
               {soilRoot?.available ? (
                 <>
                   <div className="flex items-baseline justify-between gap-2 font-mono tabular-nums">
                     <span className="text-2xl font-semibold text-slate-900">
-                      {soilRoot.currentMeanM3M3} ሚ³/ሜ³
+                      {soilRoot.currentMeanM3M3 !== null
+                        ? `${soilRoot.currentMeanM3M3} ${bi(language, 'm³/m³', 'ሚ³/ሜ³')}`
+                        : soilRoot.zScore !== null
+                          ? `z = ${soilRoot.zScore}`
+                          : '—'}
                     </span>
                     <span className={`text-xs font-sans font-semibold ${droughtToneClass(soilRoot.status)}`}>
-                      {amDroughtStatus(soilRoot.status)}
+                      {txDroughtStatus(language, soilRoot.status)}
                     </span>
                   </div>
                   <div className="text-xs font-mono text-slate-600 tabular-nums">
-                    ልዩነት:{' '}
+                    {bi(language, 'Anomaly:', 'ልዩነት:')}{' '}
                     {soilRoot.anomalyPct !== null
                       ? `${soilRoot.anomalyPct >= 0 ? '+' : ''}${soilRoot.anomalyPct}%`
                       : '—'}{' '}
                     (z = {soilRoot.zScore ?? '—'})
                   </div>
                   <div className="text-[11px] text-slate-500">
-                    {amMonthLabel(soilRoot.currentWindowLabel)} ከ {amMonthLabel(soilRoot.referencePeriod)} ጋር
+                    {txMonthLabel(language, soilRoot.currentWindowLabel)} {bi(language, 'vs.', 'ከ')}{' '}
+                    {txMonthLabel(language, soilRoot.referencePeriod)}
+                    {language === 'am' ? ' ጋር' : ''}
                   </div>
                 </>
               ) : (
                 <p className="text-xs text-slate-500 pt-1">
-                  {soilRoot?.reason ? amDynamicSummary(soilRoot.reason) : 'የአፈር እርጥበት መረጃ ለጊዜው አይገኝም።'}
+                  {soilRoot?.reason
+                    ? txDynamicSummary(language, soilRoot.reason)
+                    : bi(
+                        language,
+                        'Soil moisture data is temporarily unavailable.',
+                        'የአፈር እርጥበት መረጃ ለጊዜው አይገኝም።'
+                      )}
                 </p>
               )}
             </div>
@@ -886,16 +1015,21 @@ export function DroughtView({
             <section className="lg:col-span-6 border border-slate-200 rounded-md bg-white overflow-hidden flex flex-col">
               <div className="px-4 py-2.5 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-3 text-xs">
-                  <span className="font-semibold text-slate-900">የክልል ድርቅ ካርታ</span>
+                  <span className="font-semibold text-slate-900">
+                    {bi(language, 'Regional Drought Map', 'የክልል ድርቅ ካርታ')}
+                  </span>
                   <span className="hidden sm:inline-flex items-center gap-2 text-[11px] text-slate-500">
                     <span className="inline-flex items-center gap-1">
-                      <span className="w-2 h-2 rounded-xs bg-emerald-700 inline-block" /> ዝቅተኛ
+                      <span className="w-2 h-2 rounded-xs bg-emerald-700 inline-block" />{' '}
+                      {bi(language, 'Low', 'ዝቅተኛ')}
                     </span>
                     <span className="inline-flex items-center gap-1">
-                      <span className="w-2 h-2 rounded-xs bg-amber-600 inline-block" /> መካከለኛ
+                      <span className="w-2 h-2 rounded-xs bg-amber-600 inline-block" />{' '}
+                      {bi(language, 'Moderate', 'መካከለኛ')}
                     </span>
                     <span className="inline-flex items-center gap-1">
-                      <span className="w-2 h-2 rounded-xs bg-red-700 inline-block" /> ከፍተኛ
+                      <span className="w-2 h-2 rounded-xs bg-red-700 inline-block" />{' '}
+                      {bi(language, 'High', 'ከፍተኛ')}
                     </span>
                   </span>
                 </div>
@@ -908,7 +1042,7 @@ export function DroughtView({
                       baseMap === 'osm' ? 'bg-emerald-800 text-white font-medium' : 'text-slate-600 hover:bg-slate-100'
                     }`}
                   >
-                    ካርታ
+                    {bi(language, 'Map', 'ካርታ')}
                   </button>
                   <button
                     type="button"
@@ -919,7 +1053,7 @@ export function DroughtView({
                         : 'text-slate-600 hover:bg-slate-100'
                     }`}
                   >
-                    ሳተላይት
+                    {bi(language, 'Satellite', 'ሳተላይት')}
                   </button>
                 </div>
               </div>
@@ -936,21 +1070,25 @@ export function DroughtView({
               <div className="flex flex-wrap items-baseline justify-between gap-2">
                 <div>
                   <h2 className="text-sm font-semibold text-slate-900">
-                    የ12 ወር ዝናብ ከታሪካዊ መደበኛ ጋር
+                    {bi(language, '12-Month Rainfall vs. Historical Normal', 'የ12 ወር ዝናብ ከታሪካዊ መደበኛ ጋር')}
                   </h2>
                   <p className="text-[11px] text-slate-500 mt-0.5">
-                    {amProviderLabel(data.comparisons.spiBaselineSource)} · ወርሃዊ የዝናብ እጥረት መለኪያ
+                    {txProviderLabel(language, data.comparisons.spiBaselineSource)} ·{' '}
+                    {bi(language, 'Monthly rainfall deficit tracking', 'ወርሃዊ የዝናብ እጥረት መለኪያ')}
                   </p>
                 </div>
                 <div className="flex items-center gap-3 text-[11px] text-slate-600">
                   <span className="inline-flex items-center gap-1">
-                    <span className="w-2.5 h-2.5 bg-emerald-700 inline-block rounded-xs" /> መደበኛ/እርጥብ
+                    <span className="w-2.5 h-2.5 bg-emerald-700 inline-block rounded-xs" />{' '}
+                    {bi(language, 'Normal/Wet', 'መደበኛ/እርጥብ')}
                   </span>
                   <span className="inline-flex items-center gap-1">
-                    <span className="w-2.5 h-2.5 bg-amber-600 inline-block rounded-xs" /> ከ75% በታች
+                    <span className="w-2.5 h-2.5 bg-amber-600 inline-block rounded-xs" />{' '}
+                    {bi(language, '<75% normal', 'ከ75% በታች')}
                   </span>
                   <span className="inline-flex items-center gap-1">
-                    <span className="w-3.5 h-0.5 bg-slate-900 inline-block" /> አማካይ
+                    <span className="w-3.5 h-0.5 bg-slate-900 inline-block" />{' '}
+                    {bi(language, 'Mean', 'አማካይ')}
                   </span>
                 </div>
               </div>
@@ -961,7 +1099,11 @@ export function DroughtView({
                     viewBox={`0 0 ${rainChartW} ${rainChartH}`}
                     className="w-full h-auto min-w-[380px]"
                     role="img"
-                    aria-label="የ12 ወር የተመዘገበ ዝናብ ከብዙ ዓመት አማካይ ጋር"
+                    aria-label={bi(
+                      language,
+                      '12-month observed rainfall vs multi-year mean',
+                      'የ12 ወር የተመዘገበ ዝናብ ከብዙ ዓመት አማካይ ጋር'
+                    )}
                   >
                     {[0, 0.25, 0.5, 0.75, 1].map((frac) => {
                       const y = padT + innerH * (1 - frac);
@@ -975,7 +1117,7 @@ export function DroughtView({
                         </g>
                       );
                     })}
-                    <text x={8} y={12} fontSize="9.5" fill="#475569">ሚሜ</text>
+                    <text x={8} y={12} fontSize="9.5" fill="#475569">{mmUnit}</text>
 
                     {rain12.map((m, idx) => {
                       const slotW = innerW / rain12.length;
@@ -1002,7 +1144,7 @@ export function DroughtView({
                             fontSize="8.5"
                             fill="#64748b"
                           >
-                            {amMonthLabel(m.label)}
+                            {txMonthLabel(language, m.label)}
                           </text>
                         </g>
                       );
@@ -1027,7 +1169,9 @@ export function DroughtView({
                   </svg>
                 </div>
               ) : (
-                <p className="text-xs text-slate-500">የ12 ወር የዝናብ ንጽጽር አይገኝም።</p>
+                <p className="text-xs text-slate-500">
+                  {bi(language, '12-month rainfall comparison is unavailable.', 'የ12 ወር የዝናብ ንጽጽር አይገኝም።')}
+                </p>
               )}
             </section>
           </div>
@@ -1037,15 +1181,23 @@ export function DroughtView({
             <div className="flex flex-wrap items-baseline justify-between gap-2">
               <div>
                 <h2 className="text-base font-semibold text-slate-900">
-                  የወደፊት የድርቅ ትንበያ (ከአሁኑ ክትትል የተለየ)
+                  {bi(
+                    language,
+                    'Future Drought Outlook (Separated from Observed Monitoring)',
+                    'የወደፊት የድርቅ ትንበያ (ከአሁኑ ክትትል የተለየ)'
+                  )}
                 </h2>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  በቀጣዮቹ 1 ወር እና 3 ወር ውስጥ ወደ መካከለኛ-ከባድ ድርቅ (SPI-3 ≤ −1.0) የመግባት የተለካ እድል።
+                  {bi(
+                    language,
+                    'Calibrated probability of entering moderate-to-severe drought (SPI-3 ≤ −1.0) over the next 1 and 3 months.',
+                    'በቀጣዮቹ 1 ወር እና 3 ወር ውስጥ ወደ መካከለኛ-ከባድ ድርቅ (SPI-3 ≤ −1.0) የመግባት የተለካ እድል።'
+                  )}
                 </p>
               </div>
               {outlook && (
                 <span className="text-xs font-mono text-slate-500 tabular-nums">
-                  ተዘጋጅቷል {outlook.issuedAt.slice(0, 16).replace('T', ' ')} UTC
+                  {bi(language, 'Issued', 'ተዘጋጅቷል')} {outlook.issuedAt.slice(0, 16).replace('T', ' ')} UTC
                 </span>
               )}
             </div>
@@ -1059,14 +1211,15 @@ export function DroughtView({
 
             {!outlookLoading && outlookError && (
               <div className="border border-amber-200 bg-amber-50/40 rounded-md p-4 text-xs text-amber-900">
-                <strong>የወደፊት የድርቅ ትንበያ አይገኝም:</strong> {amDynamicSummary(outlookError)}
+                <strong>{bi(language, 'Future drought outlook unavailable:', 'የወደፊት የድርቅ ትንበያ አይገኝም:')}</strong>{' '}
+                {txDynamicSummary(language, outlookError)}
               </div>
             )}
 
             {outlook && (
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                <OutlookBlock horizon={outlook.oneMonthOutlook} />
-                <OutlookBlock horizon={outlook.threeMonthOutlook} />
+                <OutlookBlock horizon={outlook.oneMonthOutlook} language={language} />
+                <OutlookBlock horizon={outlook.threeMonthOutlook} language={language} />
               </div>
             )}
           </section>
@@ -1074,15 +1227,24 @@ export function DroughtView({
           {/* Expandable Secondary Details */}
           <div className="border border-slate-200 rounded-md overflow-hidden">
             <ExpandableSection
-              title="ሁሉም መደበኛ ጠቋሚዎች (SPI-1/3/6/12፣ SPEI-1/3/6/12፣ NDVI እና የ90 ቀን አፈር)"
-              summary="የውሃ ሚዛን SPEI፣ የገጸ-ምድር እርጥበት፣ MODIS NDVI እና የ90 ቀን የአፈር ግራፍ"
+              language={language}
+              title={bi(
+                language,
+                'All Standardized Indicators (SPI-1/3/6/12, SPEI-1/3/6/12, NDVI & 90d Soil)',
+                'ሁሉም መደበኛ ጠቋሚዎች (SPI-1/3/6/12፣ SPEI-1/3/6/12፣ NDVI እና የ90 ቀን አፈር)'
+              )}
+              summary={bi(
+                language,
+                'Water-balance SPEI, surface moisture, MODIS NDVI, and 90-day soil trend',
+                'የውሃ ሚዛን SPEI፣ የገጸ-ምድር እርጥበት፣ MODIS NDVI እና የ90 ቀን የአፈር ግራፍ'
+              )}
             >
               <div className="space-y-5 pt-2">
                 <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
                   {/* Full SPI List */}
                   <div className="space-y-2">
                     <h3 className="text-xs font-semibold text-slate-900">
-                      SPI-1፣ SPI-3፣ SPI-6፣ SPI-12 (Gamma MLE)
+                      {bi(language, 'SPI-1, SPI-3, SPI-6, SPI-12 (Gamma MLE)', 'SPI-1፣ SPI-3፣ SPI-6፣ SPI-12 (Gamma MLE)')}
                     </h3>
                     <div className="divide-y divide-slate-100 border border-slate-200 rounded">
                       {data.indicators.spi.map((spi) => (
@@ -1091,12 +1253,16 @@ export function DroughtView({
                             <span className="font-semibold text-slate-900">SPI-{spi.timescaleMonths}</span>
                             <span>
                               {spi.available && spi.value !== null ? spi.value.toFixed(2) : '—'}{' '}
-                              <span className={`font-sans font-medium ${droughtToneClass(spi.droughtCategory ?? spi.classification)}`}>
-                                ({amDroughtStatus(spi.droughtCategory ?? spi.classification)})
+                              <span
+                                className={`font-sans font-medium ${droughtToneClass(
+                                  spi.droughtCategory ?? spi.classification
+                                )}`}
+                              >
+                                ({txDroughtStatus(language, spi.droughtCategory ?? spi.classification)})
                               </span>
                             </span>
                           </div>
-                          {spi.available && <StandardizedGaugeBar value={spi.value} />}
+                          {spi.available && <StandardizedGaugeBar value={spi.value} language={language} />}
                         </div>
                       ))}
                     </div>
@@ -1105,7 +1271,11 @@ export function DroughtView({
                   {/* Full SPEI List */}
                   <div className="space-y-2">
                     <h3 className="text-xs font-semibold text-slate-900">
-                      SPEI-1፣ SPEI-3፣ SPEI-6፣ SPEI-12 (P − FAO-56 ET₀)
+                      {bi(
+                        language,
+                        'SPEI-1, SPEI-3, SPEI-6, SPEI-12 (P − FAO-56 ET₀)',
+                        'SPEI-1፣ SPEI-3፣ SPEI-6፣ SPEI-12 (P − FAO-56 ET₀)'
+                      )}
                     </h3>
                     <div className="divide-y divide-slate-100 border border-slate-200 rounded">
                       {data.indicators.spei.map((spei) => (
@@ -1114,16 +1284,20 @@ export function DroughtView({
                             <span className="font-semibold text-slate-900">SPEI-{spei.timescaleMonths}</span>
                             <span>
                               {spei.available && spei.value !== null ? spei.value.toFixed(2) : '—'}{' '}
-                              <span className={`font-sans font-medium ${droughtToneClass(spei.droughtCategory ?? spei.classification)}`}>
-                                ({amDroughtStatus(spei.droughtCategory ?? spei.classification)})
+                              <span
+                                className={`font-sans font-medium ${droughtToneClass(
+                                  spei.droughtCategory ?? spei.classification
+                                )}`}
+                              >
+                                ({txDroughtStatus(language, spei.droughtCategory ?? spei.classification)})
                               </span>
                             </span>
                           </div>
                           {spei.available ? (
-                            <StandardizedGaugeBar value={spei.value} />
+                            <StandardizedGaugeBar value={spei.value} language={language} />
                           ) : (
                             <p className="text-[11px] text-slate-500">
-                              {spei.reason ? amDynamicSummary(spei.reason) : 'አይገኝም'}
+                              {spei.reason ? txDynamicSummary(language, spei.reason) : unavailLabel}
                             </p>
                           )}
                         </div>
@@ -1135,39 +1309,63 @@ export function DroughtView({
                 {/* MODIS NDVI + 90d Soil Moisture */}
                 <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 pt-2 border-t border-slate-100">
                   <div className="space-y-2 text-xs">
-                    <h3 className="font-semibold text-slate-900">NASA MODIS 250ሜ የእፅዋት ጤና (NDVI)</h3>
+                    <h3 className="font-semibold text-slate-900">
+                      {bi(language, 'NASA MODIS 250m Vegetation Health (NDVI)', 'NASA MODIS 250ሜ የእፅዋት ጤና (NDVI)')}
+                    </h3>
                     {data.indicators.vegetation.available ? (
                       <div className="border border-slate-200 rounded p-3 space-y-1">
                         <div className="flex justify-between font-mono tabular-nums">
                           <span className="text-base font-semibold text-slate-900">
                             {data.indicators.vegetation.latestNdvi} NDVI
                           </span>
-                          <span className={`font-sans font-medium ${droughtToneClass(data.indicators.vegetation.status)}`}>
-                            {amDroughtStatus(data.indicators.vegetation.status)}
+                          <span
+                            className={`font-sans font-medium ${droughtToneClass(
+                              data.indicators.vegetation.status
+                            )}`}
+                          >
+                            {txDroughtStatus(language, data.indicators.vegetation.status)}
                           </span>
                         </div>
                         <div className="text-[11px] font-mono text-slate-600">
-                          አማካይ: {data.indicators.vegetation.seasonalBaselineMeanNdvi} · ልዩነት:{' '}
+                          {bi(language, 'Mean:', 'አማካይ:')} {data.indicators.vegetation.seasonalBaselineMeanNdvi} ·{' '}
+                          {bi(language, 'Anomaly:', 'ልዩነት:')}{' '}
                           {data.indicators.vegetation.anomalyPct ?? '—'}% · VCI:{' '}
                           {data.indicators.vegetation.vciPct ?? '—'}%
                         </div>
                         <div className="text-[11px] text-slate-500">
-                          ምስል {data.indicators.vegetation.latestDate} ({data.indicators.vegetation.missingObservationsCount} የደመና ምስሎች ተቀንሰዋል)
+                          {bi(language, 'Composite', 'ምስል')} {data.indicators.vegetation.latestDate} (
+                          {data.indicators.vegetation.missingObservationsCount}{' '}
+                          {bi(language, 'cloud-masked scenes filtered', 'የደመና ምስሎች ተቀንሰዋል')})
                         </div>
                       </div>
                     ) : (
                       <p className="text-slate-500">
                         {data.indicators.vegetation.reason
-                          ? amDynamicSummary(data.indicators.vegetation.reason)
-                          : 'የMODIS NDVI መረጃ አይገኝም።'}
+                          ? txDynamicSummary(language, data.indicators.vegetation.reason)
+                          : bi(language, 'MODIS NDVI data is unavailable.', 'የMODIS NDVI መረጃ አይገኝም።')}
                       </p>
                     )}
                   </div>
 
                   <div className="space-y-2 text-xs">
-                    <h3 className="font-semibold text-slate-900">የ90 ቀን የሥር-ዞን የአፈር እርጥበት (ሚ³/ሜ³)</h3>
+                    <h3 className="font-semibold text-slate-900">
+                      {bi(
+                        language,
+                        '90-Day Root-Zone Soil Moisture (m³/m³)',
+                        'የ90 ቀን የሥር-ዞን የአፈር እርጥበት (ሚ³/ሜ³)'
+                      )}
+                    </h3>
                     {daily90.length > 5 ? (
-                      <svg viewBox={`0 0 ${soilW} ${soilH}`} className="w-full h-auto" role="img" aria-label="የ90 ቀን የአፈር እርጥበት ግራፍ">
+                      <svg
+                        viewBox={`0 0 ${soilW} ${soilH}`}
+                        className="w-full h-auto"
+                        role="img"
+                        aria-label={bi(
+                          language,
+                          '90-day soil moisture chart',
+                          'የ90 ቀን የአፈር እርጥበት ግራፍ'
+                        )}
+                      >
                         {[0, 0.5, 1].map((f) => {
                           const y = sPadT + sInnerH * (1 - f);
                           const v = soilMin + (soilMax - soilMin) * f;
@@ -1193,13 +1391,17 @@ export function DroughtView({
                             })
                             .join(' ')}
                         />
-                        <text x={sPadL} y={soilH - 6} fontSize="9" fill="#64748b" fontFamily="monospace">{daily90[0].date}</text>
+                        <text x={sPadL} y={soilH - 6} fontSize="9" fill="#64748b" fontFamily="monospace">
+                          {daily90[0].date}
+                        </text>
                         <text x={soilW - sPadR} y={soilH - 6} textAnchor="end" fontSize="9" fill="#64748b" fontFamily="monospace">
                           {daily90[daily90.length - 1].date}
                         </text>
                       </svg>
                     ) : (
-                      <p className="text-slate-500">የ90 ቀን የአፈር እርጥበት መረጃ አይገኝም።</p>
+                      <p className="text-slate-500">
+                        {bi(language, '90-day soil moisture series unavailable.', 'የ90 ቀን የአፈር እርጥበት መረጃ አይገኝም።')}
+                      </p>
                     )}
                   </div>
                 </div>
@@ -1207,12 +1409,21 @@ export function DroughtView({
             </ExpandableSection>
 
             <ExpandableSection
-              title="ሳይንሳዊ ዘዴ፣ የWMO ደረጃዎች እና የመረጃ ምንጮች"
-              summary="የWMO SPI መለኪያ፣ የመረጃ ምንጮች እና የክትትል ከትንበያ ልዩነት"
+              language={language}
+              title={bi(
+                language,
+                'Scientific Methodology, WMO Scales & Data Sources',
+                'ሳይንሳዊ ዘዴ፣ የWMO ደረጃዎች እና የመረጃ ምንጮች'
+              )}
+              summary={bi(
+                language,
+                'WMO SPI thresholds, dataset provenance, and monitoring vs. outlook separation',
+                'የWMO SPI መለኪያ፣ የመረጃ ምንጮች እና የክትትል ከትንበያ ልዩነት'
+              )}
             >
               <div className="space-y-4 pt-2 text-xs">
                 <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2">
-                  {WMO_SPI_TABLE.map((row) => (
+                  {wmoTable.map((row) => (
                     <div key={row.label} className="p-2 border border-slate-200 rounded">
                       <div className="font-mono text-[11px] text-slate-600">{row.range}</div>
                       <div className="font-medium text-slate-900 mt-0.5">{row.label}</div>
@@ -1224,29 +1435,61 @@ export function DroughtView({
                   {Object.entries(data.datasets).map(([key, ds]) => (
                     <div key={key} className="py-2 grid grid-cols-1 lg:grid-cols-12 gap-2">
                       <div className="lg:col-span-4 font-medium text-slate-900">
-                        {amProviderLabel(ds.provider)} ({ds.available ? 'ንቁ' : 'አይገኝም'})
+                        {txProviderLabel(language, ds.provider)} (
+                        {ds.available ? bi(language, 'Active', 'ንቁ') : unavailLabel})
                       </div>
                       <div className="lg:col-span-3 font-mono text-[11px] text-slate-600">
-                        {amMonthLabel(ds.referencePeriod)} · {ds.unit}
+                        {txMonthLabel(language, ds.referencePeriod)} · {ds.unit}
                       </div>
                       <div className="lg:col-span-5 text-[11px] text-slate-600">
-                        {amDynamicSummary(ds.note)}
+                        {txDynamicSummary(language, ds.note)}
                       </div>
                     </div>
                   ))}
                 </div>
 
                 <PredictionExplanationPanel
-                  title="የድርቅ ክትትል እና ትንበያ ዘዴ ግልጽነት"
-                  whatPredicted="ክትትል የተመዘገቡ SPI፣ SPEI፣ የአፈር እርጥበት እና NDVI ጠቋሚዎችን ያሳያል። የወደፊት የድርቅ ትንበያ በቀጣዮቹ 1 እና 3 ወራት የP(SPI-3 ≤ −1.0) እድልን ለብቻው ይተነብያል።"
-                  supportingData={`${amProviderLabel(data.comparisons.spiBaselineSource)}፣ Copernicus ERA5-Land (0.1°) እና NASA MODIS MOD13Q1 (250ሜ)።`}
-                  scientificMethod="WMO Gamma MLE (SPI)፣ Vicente-Serrano Log-Logistic (SPEI)፣ የቀን መቁጠሪያ z-score የአፈር እርጥበት እና L2 ሎጂስቲክ ትንበያ።"
-                  forecastPeriod="የተመዘገበ ወቅት (ክትትል) እና ቀጣይ 1-ወር / 3-ወር (ትንበያ)"
-                  uncertaintyNote="ያልተሟሉ ወራት (<20 ቀናት) እና በደመና የተሸፈኑ ምስሎች ከስሌት ይቀነሳሉ፤ የትንበያ ክልል የሞዴሎች ልዩነትን ያንጸባርቃል።"
+                  language={language}
+                  title={bi(
+                    language,
+                    'Drought Monitoring & Outlook Transparency',
+                    'የድርቅ ክትትል እና ትንበያ ዘዴ ግልጽነት'
+                  )}
+                  whatPredicted={bi(
+                    language,
+                    'Monitoring displays observed SPI, SPEI, soil moisture, and NDVI indices. The Future Drought Outlook separately predicts 1-month and 3-month probabilities of P(SPI-3 ≤ −1.0).',
+                    'ክትትል የተመዘገቡ SPI፣ SPEI፣ የአፈር እርጥበት እና NDVI ጠቋሚዎችን ያሳያል። የወደፊት የድርቅ ትንበያ በቀጣዮቹ 1 እና 3 ወራት የP(SPI-3 ≤ −1.0) እድልን ለብቻው ይተነብያል።'
+                  )}
+                  supportingData={
+                    language === 'am'
+                      ? `${txProviderLabel('am', data.comparisons.spiBaselineSource)}፣ Copernicus ERA5-Land (0.1°) እና NASA MODIS MOD13Q1 (250ሜ)።`
+                      : `${data.comparisons.spiBaselineSource}, Copernicus ERA5-Land (0.1°), and NASA MODIS MOD13Q1 (250m).`
+                  }
+                  scientificMethod={bi(
+                    language,
+                    'WMO Gamma MLE (SPI), Vicente-Serrano Log-Logistic (SPEI), calendar z-score soil moisture anomalies, and L2 logistic drought probability regression.',
+                    'WMO Gamma MLE (SPI)፣ Vicente-Serrano Log-Logistic (SPEI)፣ የቀን መቁጠሪያ z-score የአፈር እርጥበት እና L2 ሎጂስቲክ ትንበያ።'
+                  )}
+                  forecastPeriod={bi(
+                    language,
+                    'Observed historical record (Monitoring) + Next 1-Month / 3-Month (Outlook)',
+                    'የተመዘገበ ወቅት (ክትትል) እና ቀጣይ 1-ወር / 3-ወር (ትንበያ)'
+                  )}
+                  uncertaintyNote={bi(
+                    language,
+                    'Incomplete months (<20 days) and cloud-contaminated satellite scenes are excluded rather than interpolated; outlook ranges show ensemble probability uncertainty.',
+                    'ያልተሟሉ ወራት (<20 ቀናት) እና በደመና የተሸፈኑ ምስሎች ከስሌት ይቀነሳሉ፤ የትንበያ ክልል የሞዴሎች ልዩነትን ያንጸባርቃል።'
+                  )}
                   lastUpdated={`${data.retrievedAt.slice(0, 19).replace('T', ' ')} UTC`}
-                  independentPerformance={`በታሪክ የተረጋገጠ Brier Score: 1-ወር = ${
-                    outlook?.oneMonthOutlook.validationBrierScore ?? '—'
-                  }፣ 3-ወር = ${outlook?.threeMonthOutlook.validationBrierScore ?? '—'}።`}
+                  independentPerformance={bi(
+                    language,
+                    `Out-of-sample calibrated Brier Score: 1-Month = ${
+                      outlook?.oneMonthOutlook.validationBrierScore ?? '—'
+                    }, 3-Month = ${outlook?.threeMonthOutlook.validationBrierScore ?? '—'}.`,
+                    `በታሪክ የተረጋገጠ Brier Score: 1-ወር = ${
+                      outlook?.oneMonthOutlook.validationBrierScore ?? '—'
+                    }፣ 3-ወር = ${outlook?.threeMonthOutlook.validationBrierScore ?? '—'}።`
+                  )}
                 />
               </div>
             </ExpandableSection>

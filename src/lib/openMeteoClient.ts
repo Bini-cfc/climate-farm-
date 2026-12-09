@@ -954,4 +954,14 @@ export class OpenMeteoSupplementalManager {
       `&start_date=${startDate}&end_date=${endDate}&daily=precipitation_sum&models=ecmwf_ifs025,gfs_seamless&timezone=Africa%2FAddis_Ababa`;
     return this.fetchManaged(key, url, forceRefresh);
   }
+
+  getRecentObservations(lat: number, lon: number, forceRefresh = false): Promise<ForecastCacheOutcome> {
+    const key = `recent62:${lat.toFixed(3)},${lon.toFixed(3)}`;
+    const url =
+      `https://api.open-meteo.com/v1/forecast?latitude=${lat.toFixed(4)}&longitude=${lon.toFixed(4)}` +
+      `&daily=precipitation_sum,et0_fao_evapotranspiration,soil_moisture_0_to_7cm_mean,soil_moisture_7_to_28cm_mean` +
+      `&past_days=62&forecast_days=1&timezone=Africa%2FAddis_Ababa`;
+    return this.fetchManaged(key, url, forceRefresh);
+  }
 }
+

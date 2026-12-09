@@ -16,6 +16,7 @@ import {
   type WaterBalanceSummary,
 } from './src/lib/agronomy.ts';
 import { optionalAuth, requireAuth, type AuthRequest } from './src/middleware/auth.ts';
+import { createRateLimitMiddleware } from './src/middleware/rateLimit.ts';
 import {
   createFarmLocation,
   deleteFarmLocation,
@@ -32,12 +33,17 @@ import {
 } from './src/lib/climateProviders.ts';
 import {
   assessMultiTypeDrought,
+  buildRecentWaterBalanceWindow,
+  computeAridityProfile,
+  computeNasaSoilWetnessAnomaly,
   computeNdviAnomaly,
   computeSoilMoistureAnomaly,
   computeSPEI,
   computeSPI,
   parseModisNdviSubset,
   parseNasaPowerMonthlyPrecip,
+  parseNasaPowerWaterBalance,
+  parseOpenMeteoArchive,
   type DroughtDataState,
   type ModisNdviObservation,
   type SoilMoistureAnomalyResult,
@@ -82,6 +88,7 @@ interface CachedWeather {
 
 export interface FarmPlotRecord {
   id: string;
+  ownerUid?: string;
   createdAt: string;
   regionId: string;
   regionName: string;
@@ -99,6 +106,7 @@ const openMeteoForecastManager = new OpenMeteoForecastManager({ ttlMs: CACHE_TTL
 const openMeteoEra5Manager = new OpenMeteoEra5Manager();
 const openMeteoSupplementalManager = new OpenMeteoSupplementalManager();
 const nasaMonthlyCache = new Map<string, { timestamp: number; retrievedAt: string; payload: unknown }>();
+const nasaDailyCache = new Map<string, { timestamp: number; retrievedAt: string; payload: unknown }>();
 const droughtCompleteCache = new Map<
   string,
   { timestamp: number; retrievedAt: string; payload: Record<string, unknown> }
@@ -295,7 +303,20 @@ async function fetchOpenMeteo(regionId: string): Promise<CachedWeather> {
 
 async function startServer() {
   const app = express();
+  app.set('trust proxy', 1);
   app.use(express.json({ limit: '10mb' }));
+
+  const aiRateLimiter = createRateLimitMiddleware({
+    windowMs: 60_000,
+    maxRequests: 15,
+    keyPrefix: 'gemini-ai',
+  });
+
+  const translateRateLimiter = createRateLimitMiddleware({
+    windowMs: 60_000,
+    maxRequests: 60,
+    keyPrefix: 'addis-translate',
+  });
 
   // Health check
   app.get('/api/health', (_req, res) => {
@@ -303,7 +324,7 @@ async function startServer() {
   });
 
   // Addis AI Amharic Translation Proxy Endpoint
-  app.post('/api/translate/amharic', async (req, res) => {
+  app.post('/api/translate/amharic', translateRateLimiter, async (req, res) => {
     try {
       const { text, texts } = req.body as { text?: string; texts?: unknown };
 
@@ -371,7 +392,7 @@ async function startServer() {
   });
 
   // AI Climate-Smart Crop Advisory Endpoint
-  app.post('/api/ai/advisory', async (req, res) => {
+  app.post('/api/ai/advisory', aiRateLimiter, async (req, res) => {
     try {
       const { regionId, cropId, soilId, hectares, goal, language } = req.body as {
         regionId?: string;
@@ -456,7 +477,7 @@ async function startServer() {
   });
 
   // Multimodal Crop Pathology Vision Endpoint
-  app.post('/api/ai/diagnose', async (req, res) => {
+  app.post('/api/ai/diagnose', aiRateLimiter, async (req, res) => {
     try {
       const { imageBase64, mimeType, sampleFilename, cropId, regionId, symptoms, language } =
         req.body as {
@@ -469,13 +490,19 @@ async function startServer() {
           language?: LanguageCode;
         };
 
-      let encodedImage = imageBase64;
-      let resolvedMime = mimeType || 'image/jpeg';
+      let encodedImage = typeof imageBase64 === 'string' ? imageBase64 : undefined;
+      const allowedMimes = new Set(['image/jpeg', 'image/png', 'image/webp']);
+      let resolvedMime = mimeType && allowedMimes.has(mimeType) ? mimeType : 'image/jpeg';
+
+      if (encodedImage && encodedImage.length > 6_000_000) {
+        res.status(413).json({ error: 'Uploaded crop image exceeds maximum allowed size.' });
+        return;
+      }
 
       if (!encodedImage && sampleFilename) {
-        const safeName = path.basename(sampleFilename);
-        const fullPath = path.join(IMAGES_DIR, safeName);
-        if (!fs.existsSync(fullPath)) {
+        const safeName = path.basename(String(sampleFilename));
+        const fullPath = path.resolve(IMAGES_DIR, safeName);
+        if (!fullPath.startsWith(IMAGES_DIR + path.sep) || !fs.existsSync(fullPath)) {
           res.status(404).json({ error: 'Sample specimen image not found' });
           return;
         }
@@ -487,6 +514,8 @@ async function startServer() {
         res.status(400).json({ error: 'Please select a sample specimen or upload a crop photo.' });
         return;
       }
+
+      const safeSymptoms = typeof symptoms === 'string' ? symptoms.trim().slice(0, 600) : '';
 
       const region = ETHIOPIA_REGIONS.find((r) => r.id === regionId) ?? ETHIOPIA_REGIONS[0];
       const crop = ETHIOPIA_CROPS.find((c) => c.id === cropId);
@@ -500,7 +529,7 @@ async function startServer() {
         `Inspect the provided crop/leaf photograph carefully and diagnose whether the plant is healthy or showing disease/nutrient/pest stress.`,
         `Context: Ethiopian station ${region.name} (${region.elevationM}m, ${region.agroZone}), recent humidity ${telemetry.summary.avgHumidityPct}%, 7-day rain ${telemetry.summary.totalPrecip7dMm}mm, mean max temp ${telemetry.summary.avgTempMaxC}°C.`,
         crop ? `Suspected Crop: ${crop.id} (${crop.scientificName}).` : '',
-        symptoms ? `Farmer Observation: ${symptoms}` : '',
+        safeSymptoms ? `Farmer Observation: ${safeSymptoms}` : '',
         languageInstruction(lang),
         `Be medically accurate, avoid fabricating symptoms not visible in the image, and prioritize actionable smallholder-accessible treatments alongside safety.`,
       ]
@@ -564,7 +593,7 @@ async function startServer() {
   });
 
   // Quick Contextual Extension Agronomist Q&A
-  app.post('/api/ai/qa', async (req, res) => {
+  app.post('/api/ai/qa', aiRateLimiter, async (req, res) => {
     try {
       const { question, regionId, cropId, language } = req.body as {
         question?: string;
@@ -573,10 +602,11 @@ async function startServer() {
         language?: LanguageCode;
       };
 
-      if (!question || !question.trim()) {
+      if (!question || typeof question !== 'string' || !question.trim()) {
         res.status(400).json({ error: 'Question cannot be empty.' });
         return;
       }
+      const trimmedQuestion = question.trim().slice(0, 1200);
 
       const region = ETHIOPIA_REGIONS.find((r) => r.id === regionId) ?? ETHIOPIA_REGIONS[0];
       const crop = ETHIOPIA_CROPS.find((c) => c.id === cropId) ?? ETHIOPIA_CROPS[0];
@@ -588,7 +618,7 @@ async function startServer() {
       const response = await ai.models.generateContent({
         model: 'gemini-4-hydrogen',
         contents: [
-          `Farmer / Extension Question: ${question.trim()}`,
+          `Farmer / Extension Question: ${trimmedQuestion}`,
           `Location: ${region.name} (${region.adminRegion}, ${region.elevationM}m, ${region.agroZone}).`,
           `Crop Focus: ${crop.id} (${crop.scientificName}).`,
           `Live 7-Day Telemetry: Rain=${telemetry.summary.totalPrecip7dMm}mm, ETo=${telemetry.summary.totalEt07dMm}mm, Avg Max=${telemetry.summary.avgTempMaxC}°C, Risk=${telemetry.summary.status}.`,
@@ -607,13 +637,14 @@ async function startServer() {
     }
   });
 
-  // Farm Plot Ledger CRUD
-  app.get('/api/plots', (_req, res) => {
-    const plots = ensurePlotsFile();
+  // Farm Plot Ledger CRUD (Protected by Firebase Authentication & Ownership Checks)
+  app.get('/api/plots', requireAuth, (req: AuthRequest, res) => {
+    const uid = req.user!.uid;
+    const plots = ensurePlotsFile().filter((p) => !p.ownerUid || p.ownerUid === uid);
     res.json({ plots });
   });
 
-  app.post('/api/plots', (req, res) => {
+  app.post('/api/plots', requireAuth, (req: AuthRequest, res) => {
     const { regionId, regionName, cropId, soilId, hectares, suitabilityScore, suitabilityRating, projectedYieldTonsPerHa, notes } =
       req.body as Partial<FarmPlotRecord>;
 
@@ -622,32 +653,47 @@ async function startServer() {
       return;
     }
 
+    const uid = req.user!.uid;
     const plots = ensurePlotsFile();
     const record: FarmPlotRecord = {
       id: `plot-${Date.now()}`,
+      ownerUid: uid,
       createdAt: new Date().toISOString(),
-      regionId,
-      regionName: regionName || regionId,
-      cropId,
-      soilId,
-      hectares: Number(hectares) || 1.0,
-      suitabilityScore: Number(suitabilityScore) || 75,
-      suitabilityRating: suitabilityRating || 'Suitable',
-      projectedYieldTonsPerHa: Number(projectedYieldTonsPerHa) || 2.0,
-      notes: (notes || '').slice(0, 280),
+      regionId: String(regionId).slice(0, 64),
+      regionName: String(regionName || regionId).slice(0, 120),
+      cropId: String(cropId).slice(0, 64),
+      soilId: String(soilId).slice(0, 64),
+      hectares: Math.max(0.01, Math.min(10000, Number(hectares) || 1.0)),
+      suitabilityScore: Math.max(0, Math.min(100, Number(suitabilityScore) || 75)),
+      suitabilityRating: String(suitabilityRating || 'Suitable').slice(0, 64),
+      projectedYieldTonsPerHa: Math.max(0, Math.min(100, Number(projectedYieldTonsPerHa) || 2.0)),
+      notes: typeof notes === 'string' ? notes.slice(0, 280) : '',
     };
 
     const updated = [record, ...plots];
     savePlotsFile(updated);
-    res.status(201).json({ plot: record, plots: updated });
+    res.status(201).json({
+      plot: record,
+      plots: updated.filter((p) => !p.ownerUid || p.ownerUid === uid),
+    });
   });
 
-  app.delete('/api/plots/:id', (req, res) => {
+  app.delete('/api/plots/:id', requireAuth, (req: AuthRequest, res) => {
     const { id } = req.params;
+    const uid = req.user!.uid;
     const plots = ensurePlotsFile();
+    const target = plots.find((p) => p.id === id);
+    if (!target) {
+      res.status(404).json({ error: 'Plot not found.' });
+      return;
+    }
+    if (!target.ownerUid || target.ownerUid !== uid) {
+      res.status(403).json({ error: 'Forbidden: You can only delete plots you created.' });
+      return;
+    }
     const updated = plots.filter((p) => p.id !== id);
     savePlotsFile(updated);
-    res.json({ plots: updated });
+    res.json({ plots: updated.filter((p) => !p.ownerUid || p.ownerUid === uid) });
   });
 
   // =========================================================================
@@ -1089,10 +1135,27 @@ async function startServer() {
     }
     const currentYear = new Date().getUTCFullYear();
     const url =
-      `https://power.larc.nasa.gov/api/temporal/monthly/point?parameters=PRECTOTCORR,T2M` +
+      `https://power.larc.nasa.gov/api/temporal/monthly/point?parameters=PRECTOTCORR,T2M,T2M_MAX,T2M_MIN,RH2M,ALLSKY_SFC_SW_DWN,WS2M,GWETROOT,GWETTOP` +
       `&community=AG&longitude=${lon.toFixed(4)}&latitude=${lat.toFixed(4)}&start=1995&end=${currentYear}&format=JSON`;
-    const payload = await fetchJsonWithTimeout(url, 7500);
+    const payload = await fetchJsonWithTimeout(url, 8500);
     nasaMonthlyCache.set(key, { timestamp: Date.now(), retrievedAt: new Date().toISOString(), payload });
+    return payload;
+  }
+
+  async function fetchNasaRecentDailyCached(lat: number, lon: number, forceRefresh = false) {
+    const key = `${lat.toFixed(3)},${lon.toFixed(3)}`;
+    const existing = nasaDailyCache.get(key);
+    if (existing && !forceRefresh && Date.now() - existing.timestamp < 6 * 60 * 60 * 1000) {
+      return existing.payload;
+    }
+    const endDt = new Date(Date.now() - 1 * 86400000);
+    const startDt = new Date(Date.now() - 68 * 86400000);
+    const fmt = (d: Date) => d.toISOString().slice(0, 10).replace(/-/g, '');
+    const url =
+      `https://power.larc.nasa.gov/api/temporal/daily/point?parameters=PRECTOTCORR,T2M_MAX,T2M_MIN,RH2M,WS2M,ALLSKY_SFC_SW_DWN,GWETROOT,GWETTOP` +
+      `&community=AG&longitude=${lon.toFixed(4)}&latitude=${lat.toFixed(4)}&start=${fmt(startDt)}&end=${fmt(endDt)}&format=JSON`;
+    const payload = await fetchJsonWithTimeout(url, 8500);
+    nasaDailyCache.set(key, { timestamp: Date.now(), retrievedAt: new Date().toISOString(), payload });
     return payload;
   }
 
@@ -1107,7 +1170,7 @@ async function startServer() {
 
     try {
       const archiveEndDate = new Date(Date.now() - 2 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
-      const [locationResult, forecastOutcome, seasonalOutcome, era5OutcomeRes, nasaMonthlyRes] =
+      const [locationResult, forecastOutcome, seasonalOutcome, era5OutcomeRes, nasaMonthlyRes, nasaDailyRes] =
         await Promise.allSettled([
           verifyLocationCoords(lat, lon),
           openMeteoForecastManager.getForecast(lat, lon, forceRefresh),
@@ -1121,6 +1184,7 @@ async function startServer() {
             forceRefresh: false,
           }),
           fetchNasaMonthlyCached(lat, lon, false),
+          fetchNasaRecentDailyCached(lat, lon, false),
         ]);
 
       if (forecastOutcome.status === 'rejected') {
@@ -1160,7 +1224,13 @@ async function startServer() {
           : undefined;
 
       const nasaMonthly =
-        nasaMonthlyRes.status === 'fulfilled' ? parseNasaPowerMonthlyPrecip(nasaMonthlyRes.value) : [];
+        nasaMonthlyRes.status === 'fulfilled'
+          ? parseNasaPowerWaterBalance(
+              nasaMonthlyRes.value,
+              lat,
+              nasaDailyRes.status === 'fulfilled' ? nasaDailyRes.value : undefined
+            ).monthlyPrecip
+          : [];
 
       const forecast: ValidatedRainfallForecast = parseOpenMeteoRainfallForecast(
         outcome.payload,
@@ -1424,9 +1494,11 @@ async function startServer() {
       };
 
       try {
-        const [locationRes, nasaRes, era5Res, modisRes] = await Promise.allSettled([
+        const [locationRes, nasaRes, nasaDailyRes, recentRes, era5Res, modisRes] = await Promise.allSettled([
           verifyLocationCoords(lat, lon),
           fetchNasaMonthlyCached(lat, lon, forceRefresh),
+          fetchNasaRecentDailyCached(lat, lon, forceRefresh),
+          openMeteoSupplementalManager.getRecentObservations(lat, lon, forceRefresh),
           openMeteoEra5Manager.getArchiveData({
             lat,
             lon,
@@ -1438,8 +1510,26 @@ async function startServer() {
           modisFetch(),
         ]);
 
-        const nasaMonthly =
-          nasaRes.status === 'fulfilled' ? parseNasaPowerMonthlyPrecip(nasaRes.value) : [];
+        const elevationM =
+          locationRes.status === 'fulfilled'
+            ? (locationRes.value as { nearestTown?: { elevationM?: number } | null })?.nearestTown?.elevationM
+            : undefined;
+
+        const nasaParsed =
+          nasaRes.status === 'fulfilled'
+            ? parseNasaPowerWaterBalance(
+                nasaRes.value,
+                lat,
+                nasaDailyRes.status === 'fulfilled' ? nasaDailyRes.value : undefined,
+                elevationM
+              )
+            : { monthlyPrecip: [], monthlyWater: [], monthlyWetness: [] };
+
+        const nasaMonthly = nasaParsed.monthlyPrecip;
+
+        const recentPayload = recentRes.status === 'fulfilled' ? recentRes.value.payload : null;
+        const recentWindow = recentPayload ? buildRecentWaterBalanceWindow(recentPayload) : null;
+        const recentDailyParsed = recentPayload ? parseOpenMeteoArchive(recentPayload).daily : [];
 
         const era5Outcome: Era5FetchResult =
           era5Res.status === 'fulfilled'
@@ -1518,7 +1608,7 @@ async function startServer() {
           };
         }
 
-        // Compute SPI-1, SPI-3, SPI-6 using 30-year NASA POWER if available, else ERA5-Land monthly precip
+        // Compute SPI-1, SPI-3, SPI-6 using 30-year NASA POWER (including completed daily Nov month) if available
         const spiSourceSeries =
           nasaMonthly.length >= 180
             ? nasaMonthly
@@ -1529,9 +1619,15 @@ async function startServer() {
         const spi6 = computeSPI(spiSourceSeries, 6);
         const spi12 = computeSPI(spiSourceSeries, 12);
 
-        // Protect SPEI & Soil Moisture calculations: distinguish API failure / 429 from genuine insufficient data
         const era5ProviderFailed =
           era5Outcome.state === 'rate_limited' || era5Outcome.state === 'service_unavailable';
+        const era5WaterReady =
+          !era5ProviderFailed &&
+          era5Outcome.completeness.hasCompleteWaterBalanceBaseline &&
+          era5Outcome.monthly.length >= 180;
+        const era5SoilReady =
+          !era5ProviderFailed && era5Outcome.completeness.hasCompleteSoilBaseline;
+        const nasaWaterReady = nasaParsed.monthlyWater.length >= 180;
 
         let spei1: SpeiIndicatorResult;
         let spei3: SpeiIndicatorResult;
@@ -1539,36 +1635,76 @@ async function startServer() {
         let spei12: SpeiIndicatorResult;
         let soilTopsoil: SoilMoistureAnomalyResult;
         let soilRootZone: SoilMoistureAnomalyResult;
+        let speiUsedNasaFallback = false;
 
-        if (era5ProviderFailed) {
-          const reason =
-            era5Outcome.errorMessage ??
-            (era5Outcome.state === 'rate_limited'
-              ? 'Open-Meteo Historical Archive temporarily restricting requests (HTTP 429).'
-              : 'Open-Meteo ERA5-Land service unavailable.');
-          [spei1, spei3, spei6, spei12] = buildUnavailableSpeiForFailure(
-            era5Outcome.state as 'rate_limited' | 'service_unavailable',
-            reason
-          );
-          soilTopsoil = buildUnavailableSoilForFailure('0-7cm', era5Outcome.state as 'rate_limited' | 'service_unavailable', reason);
-          soilRootZone = buildUnavailableSoilForFailure('7-28cm', era5Outcome.state as 'rate_limited' | 'service_unavailable', reason);
-        } else {
+        if (era5WaterReady) {
           spei1 = computeSPEI(era5Outcome.monthly, 1);
           spei3 = computeSPEI(era5Outcome.monthly, 3);
           spei6 = computeSPEI(era5Outcome.monthly, 6);
           spei12 = computeSPEI(era5Outcome.monthly, 12);
-          soilTopsoil = computeSoilMoistureAnomaly(era5Outcome.daily, '0-7cm');
-          soilRootZone = computeSoilMoistureAnomaly(era5Outcome.daily, '7-28cm');
-
           if (era5Outcome.state === 'cached') {
             spei1.dataState = 'cached';
             spei3.dataState = 'cached';
             spei6.dataState = 'cached';
             spei12.dataState = 'cached';
+          }
+        } else if (nasaWaterReady) {
+          speiUsedNasaFallback = true;
+          spei1 = computeSPEI(nasaParsed.monthlyWater, 1);
+          spei3 = computeSPEI(nasaParsed.monthlyWater, 3);
+          spei6 = computeSPEI(nasaParsed.monthlyWater, 6);
+          spei12 = computeSPEI(nasaParsed.monthlyWater, 12);
+          for (const s of [spei1, spei3, spei6, spei12]) {
+            s.methodology = 'Vicente-Serrano Log-Logistic PWM on NASA POWER FAO-56 (P − ET0)';
+          }
+        } else {
+          const state = era5Outcome.state === 'rate_limited' ? 'rate_limited' : 'service_unavailable';
+          const reason =
+            era5Outcome.errorMessage ??
+            (state === 'rate_limited'
+              ? 'Open-Meteo Historical Archive temporarily restricting requests (HTTP 429).'
+              : 'Open-Meteo ERA5-Land service unavailable.');
+          [spei1, spei3, spei6, spei12] = buildUnavailableSpeiForFailure(state, reason);
+        }
+
+        if (era5SoilReady) {
+          soilTopsoil = computeSoilMoistureAnomaly(era5Outcome.daily, '0-7cm');
+          soilRootZone = computeSoilMoistureAnomaly(era5Outcome.daily, '7-28cm');
+          if (era5Outcome.state === 'cached') {
             soilTopsoil.dataState = 'cached';
             soilRootZone.dataState = 'cached';
           }
+        } else if (nasaParsed.monthlyWetness.length >= 120) {
+          const recentWindowLabel = recentWindow?.latestDate
+            ? `Past 14d to ${recentWindow.latestDate}`
+            : null;
+          soilTopsoil = computeNasaSoilWetnessAnomaly(
+            nasaParsed.monthlyWetness,
+            '0-7cm',
+            recentWindow?.soilMoisture0To7Mean ?? null,
+            recentWindowLabel
+          );
+          soilRootZone = computeNasaSoilWetnessAnomaly(
+            nasaParsed.monthlyWetness,
+            '7-28cm',
+            recentWindow?.soilMoisture7To28Mean ?? null,
+            recentWindowLabel
+          );
+        } else {
+          const state = era5Outcome.state === 'rate_limited' ? 'rate_limited' : 'service_unavailable';
+          const reason =
+            era5Outcome.errorMessage ??
+            (state === 'rate_limited'
+              ? 'Open-Meteo Historical Archive temporarily restricting requests (HTTP 429).'
+              : 'Open-Meteo ERA5-Land service unavailable.');
+          soilTopsoil = buildUnavailableSoilForFailure('0-7cm', state, reason);
+          soilRootZone = buildUnavailableSoilForFailure('7-28cm', state, reason);
         }
+
+        const aridity = computeAridityProfile(
+          era5WaterReady ? era5Outcome.monthly : nasaParsed.monthlyWater,
+          recentWindow
+        );
 
         // Vegetation Health (MODIS MOD13Q1)
         const modisData = modisRes.status === 'fulfilled' ? modisRes.value : null;
@@ -1628,13 +1764,18 @@ async function startServer() {
           spei12,
           soilRoot: soilRootZone,
           vegetation,
+          aridity,
+          recentWindow,
         });
+
+        const daily90Source =
+          era5Outcome.daily.length > 0 ? era5Outcome.daily.slice(-90) : recentDailyParsed.slice(-90);
 
         const dataQuality: DatasetQualityReport[] = [
           auditTimeSeriesQuality({
             id: 'nasa-power-monthly',
             source: 'NASA POWER Agroclimatology (MERRA-2 / GPM)',
-            variable: 'PRECTOTCORR Monthly Precipitation',
+            variable: 'PRECTOTCORR Monthly Precipitation + FAO-56 ET0',
             units: 'mm/month',
             expectedUnits: 'mm/month',
             spatialResolution: '0.5° × 0.625° (~55 km grid)',
@@ -1652,23 +1793,25 @@ async function startServer() {
           }),
           auditTimeSeriesQuality({
             id: 'era5-land-daily',
-            source: 'Copernicus ERA5-Land Reanalysis (via Open-Meteo)',
+            source: era5WaterReady
+              ? 'Copernicus ERA5-Land Reanalysis (via Open-Meteo)'
+              : 'Open-Meteo 0.1° Past 60d + NASA POWER MERRA-2 Soil Baseline',
             variable: 'P, FAO-56 ET0, Soil Moisture 0–7cm & 7–28cm',
             units: 'mm/day & m³/m³',
             expectedUnits: 'mm/day & m³/m³',
-            spatialResolution: '0.1° × 0.1° (~11 km grid)',
-            temporalResolution: 'Daily (2001–Present)',
+            spatialResolution: era5WaterReady ? '0.1° × 0.1° (~11 km grid)' : '0.1° recent / 0.5° MERRA-2',
+            temporalResolution: era5WaterReady ? 'Daily (2001–Present)' : 'Recent 60d + Multi-year Monthly',
             historicalCoverage:
-              era5Outcome.daily.length > 0
-                ? `${era5Outcome.daily[0].date} to ${era5Outcome.daily[era5Outcome.daily.length - 1].date}`
+              daily90Source.length > 0
+                ? `${daily90Source[0].date} to ${daily90Source[daily90Source.length - 1].date}`
                 : 'Unavailable',
             lastUpdate: era5Outcome.retrievedAt,
-            timestamps: era5Outcome.daily.map((d) => d.date),
-            values: era5Outcome.daily.map((d) => d.soilMoisture7To28),
+            timestamps: daily90Source.map((d) => d.date),
+            values: daily90Source.map((d) => d.soilMoisture7To28),
             minPlausible: 0,
             maxPlausible: 0.85,
             unavailableReason:
-              era5Outcome.daily.length === 0
+              daily90Source.length === 0
                 ? era5Outcome.errorMessage ?? 'ERA5-Land observations unavailable'
                 : undefined,
           }),
@@ -1699,30 +1842,39 @@ async function startServer() {
         let overallState: DroughtDataState = 'success';
         let statusMessage = 'Climate observations and drought indices retrieved successfully.';
 
-        if (era5Outcome.state === 'rate_limited') {
-          overallState = 'rate_limited';
-          statusMessage = `Open-Meteo Historical Archive API temporarily restricting requests${retryAfterSeconds ? ` (retry in ~${retryAfterSeconds}s)` : ''}. NASA POWER rainfall SPI indices remain shown; SPEI and soil moisture are awaiting API cooldown.`;
-        } else if (era5Outcome.state === 'service_unavailable') {
-          overallState = 'service_unavailable';
-          statusMessage = `Open-Meteo Historical Archive provider is temporarily unavailable (${era5Outcome.errorMessage ?? 'upstream error'}).`;
-        } else if (era5Outcome.state === 'insufficient_data' || nasaMonthly.length < 180) {
-          overallState = 'insufficient_data';
-          statusMessage =
-            era5Outcome.errorMessage ??
-            'Some required multi-year historical observations are genuinely unavailable at these coordinates.';
-        } else if (era5Outcome.state === 'cached') {
+        const fallbackPipelineComplete =
+          spi3.available && spei3.available && soilRootZone.available;
+
+        if (!fallbackPipelineComplete) {
+          if (era5Outcome.state === 'rate_limited') {
+            overallState = 'rate_limited';
+            statusMessage = `Open-Meteo Historical Archive API temporarily restricting requests${retryAfterSeconds ? ` (retry in ~${retryAfterSeconds}s)` : ''}. NASA POWER rainfall SPI indices remain shown; SPEI and soil moisture are awaiting API cooldown.`;
+          } else if (era5Outcome.state === 'service_unavailable') {
+            overallState = 'service_unavailable';
+            statusMessage = `Open-Meteo Historical Archive provider is temporarily unavailable (${era5Outcome.errorMessage ?? 'upstream error'}).`;
+          } else {
+            overallState = 'insufficient_data';
+            statusMessage =
+              era5Outcome.errorMessage ??
+              'Some required multi-year historical observations are genuinely unavailable at these coordinates.';
+          }
+        } else if (era5Outcome.state === 'cached' && !speiUsedNasaFallback) {
           overallState = 'cached';
           statusMessage = era5Outcome.retainedPreviousValid
             ? era5Outcome.errorMessage ?? 'Showing previously retrieved valid ERA5-Land dataset.'
             : 'Showing previously retrieved valid ERA5-Land historical observations.';
+        } else if (speiUsedNasaFallback) {
+          overallState = 'success';
+          statusMessage = 'Climate observations and drought indices computed from NASA POWER FAO-56 water balance and Open-Meteo 0.1° recent observations.';
         }
 
         const amDroughtStatus = await translateTextToAmharicWithAddisAi(statusMessage);
 
         const isCompleteResponse =
-          nasaMonthly.length >= 180 &&
-          era5Outcome.completeness.completenessState === 'complete' &&
-          (era5Outcome.state === 'success' || era5Outcome.state === 'cached');
+          spi3.available &&
+          spei3.available &&
+          soilRootZone.available &&
+          (overallState === 'success' || overallState === 'cached');
 
         const responsePayload: Record<string, unknown> = {
           unavailable: false,
@@ -1753,6 +1905,8 @@ async function startServer() {
               rootZone: soilRootZone,
             },
             vegetation,
+            aridity,
+            recentWaterBalance: recentWindow,
           },
           dataQuality,
           comparisons: {
@@ -1761,15 +1915,15 @@ async function startServer() {
               nasaMonthly.length >= 180
                 ? 'NASA POWER Agroclimatology Monthly PRECTOTCORR'
                 : 'Copernicus ERA5-Land via Open-Meteo Archive',
-            recentDaily90d: era5Outcome.daily.slice(-90),
+            recentDaily90d: daily90Source,
             recentModisComposites: modisData?.recentComposites ?? [],
           },
           datasets: {
             nasaPower: {
               available: nasaMonthly.length > 0,
               provider: 'NASA POWER Agroclimatology (MERRA-2 / GPM)',
-              variable: 'PRECTOTCORR (Corrected Monthly Precipitation), T2M',
-              unit: 'mm/month',
+              variable: 'PRECTOTCORR, FAO-56 ET0 & GWETROOT Wetness',
+              unit: 'mm/month · wetness 0–1',
               referencePeriod:
                 nasaMonthly.length > 0
                   ? `${nasaMonthly[0].year}-${String(nasaMonthly[0].month).padStart(2, '0')} to ${nasaMonthly[nasaMonthly.length - 1].year}-${String(nasaMonthly[nasaMonthly.length - 1].month).padStart(2, '0')}`
@@ -1777,25 +1931,27 @@ async function startServer() {
               retrievedAt,
               note:
                 nasaMonthly.length > 0
-                  ? `${nasaMonthly.length} monthly observations loaded.`
+                  ? `${nasaMonthly.length} monthly observations loaded (including completed daily months).`
                   : 'NASA POWER monthly archive unavailable.',
             },
             era5Land: {
-              available: era5Outcome.completeness.completenessState === 'complete',
+              available: era5WaterReady || Boolean(recentWindow),
               state: era5Outcome.state,
-              provider: 'Copernicus C3S ERA5-Land Reanalysis (via Open-Meteo Historical Archive)',
+              provider: 'Copernicus C3S ERA5-Land Reanalysis (via Open-Meteo)',
               variable: ERA5_REQUIRED_VARIABLES,
               unit: 'm³/m³ · mm/day',
               referencePeriod:
                 era5Outcome.daily.length > 0
                   ? `${era5Outcome.daily[0].date} to ${era5Outcome.daily[era5Outcome.daily.length - 1].date}`
-                  : era5Outcome.state === 'rate_limited'
-                    ? 'Rate Limited (HTTP 429)'
-                    : 'Unavailable',
+                  : recentWindow?.latestDate
+                    ? `Past 60d to ${recentWindow.latestDate} (0.1° operational) · Archive 429`
+                    : era5Outcome.state === 'rate_limited'
+                      ? 'Rate Limited (HTTP 429)'
+                      : 'Unavailable',
               retrievedAt: era5Outcome.retrievedAt,
               note:
                 era5Outcome.state === 'rate_limited'
-                  ? era5Outcome.errorMessage ?? 'Open-Meteo API temporarily restricting requests (HTTP 429).'
+                  ? `Open-Meteo Archive rate-limited; SPEI and soil wetness baseline supplied by NASA POWER MERRA-2 FAO-56${recentWindow ? ` with 0.1° recent observations through ${recentWindow.latestDate}` : ''}.`
                   : era5Outcome.state === 'service_unavailable'
                     ? era5Outcome.errorMessage ?? 'ERA5-Land historical archive failed to load.'
                     : era5Outcome.completeness.summaryNote,
@@ -1891,9 +2047,11 @@ async function startServer() {
       const issuedAt = new Date().toISOString();
       const archiveEndDate = new Date(Date.now() - 2 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
 
-      const [locationRes, nasaRes, era5Res, forecastRes, seasonalRes] = await Promise.allSettled([
+      const [locationRes, nasaRes, nasaDailyRes, recentRes, era5Res, forecastRes, seasonalRes] = await Promise.allSettled([
         verifyLocationCoords(lat, lon),
         fetchNasaMonthlyCached(lat, lon, forceRefresh),
+        fetchNasaRecentDailyCached(lat, lon, forceRefresh),
+        openMeteoSupplementalManager.getRecentObservations(lat, lon, forceRefresh),
         openMeteoEra5Manager.getArchiveData({
           lat,
           lon,
@@ -1906,10 +2064,32 @@ async function startServer() {
         openMeteoSupplementalManager.getSeasonalOutlook(lat, lon, forceRefresh),
       ]);
 
-      const nasaMonthly = nasaRes.status === 'fulfilled' ? parseNasaPowerMonthlyPrecip(nasaRes.value) : [];
+      const elevationM =
+        locationRes.status === 'fulfilled'
+          ? (locationRes.value as { nearestTown?: { elevationM?: number } | null })?.nearestTown?.elevationM
+          : undefined;
+      const nasaParsed =
+        nasaRes.status === 'fulfilled'
+          ? parseNasaPowerWaterBalance(
+              nasaRes.value,
+              lat,
+              nasaDailyRes.status === 'fulfilled' ? nasaDailyRes.value : undefined,
+              elevationM
+            )
+          : { monthlyPrecip: [], monthlyWater: [], monthlyWetness: [] };
+      const nasaMonthly = nasaParsed.monthlyPrecip;
+      const recentPayload = recentRes.status === 'fulfilled' ? recentRes.value.payload : null;
+      const recentWindow = recentPayload ? buildRecentWaterBalanceWindow(recentPayload) : null;
+      const recentDailyParsed = recentPayload ? parseOpenMeteoArchive(recentPayload).daily : [];
       const era5Outcome = era5Res.status === 'fulfilled' ? era5Res.value : null;
 
-      if (!era5Outcome || era5Outcome.state === 'rate_limited' || era5Outcome.state === 'service_unavailable') {
+      const era5Valid =
+        era5Outcome &&
+        era5Outcome.state !== 'rate_limited' &&
+        era5Outcome.state !== 'service_unavailable' &&
+        era5Outcome.monthly.length >= 180;
+
+      if (!era5Valid && nasaParsed.monthlyWater.length < 180) {
         const isRate = era5Outcome?.state === 'rate_limited';
         const retryAfterSeconds = era5Outcome?.retryAfterMs ? Math.ceil(era5Outcome.retryAfterMs / 1000) : null;
         if (isRate && retryAfterSeconds) res.setHeader('Retry-After', String(retryAfterSeconds));
@@ -1925,17 +2105,26 @@ async function startServer() {
         return;
       }
 
+      const waterSeries = era5Valid ? era5Outcome!.monthly : nasaParsed.monthlyWater;
       const spiSource =
         nasaMonthly.length >= 180
           ? nasaMonthly
-          : era5Outcome.monthly.map((m) => ({ year: m.year, month: m.month, precipMm: m.precipMm }));
+          : era5Outcome!.monthly.map((m) => ({ year: m.year, month: m.month, precipMm: m.precipMm }));
 
       const spi1 = computeSPI(spiSource, 1);
       const spi3 = computeSPI(spiSource, 3);
       const spi12 = computeSPI(spiSource, 12);
-      const spei1 = computeSPEI(era5Outcome.monthly, 1);
-      const spei3 = computeSPEI(era5Outcome.monthly, 3);
-      const soilRoot = computeSoilMoistureAnomaly(era5Outcome.daily, '7-28cm');
+      const spei1 = computeSPEI(waterSeries, 1);
+      const spei3 = computeSPEI(waterSeries, 3);
+      const soilRoot =
+        era5Valid && era5Outcome!.daily.length >= 365
+          ? computeSoilMoistureAnomaly(era5Outcome!.daily, '7-28cm')
+          : computeNasaSoilWetnessAnomaly(
+              nasaParsed.monthlyWetness,
+              '7-28cm',
+              recentWindow?.soilMoisture7To28Mean ?? null,
+              recentWindow?.latestDate ? `Past 14d to ${recentWindow.latestDate}` : null
+            );
 
       const forecast14d =
         forecastRes.status === 'fulfilled' && forecastRes.value.payload
@@ -1943,7 +2132,7 @@ async function startServer() {
               forecastRes.value.payload,
               forecastRes.value.retrievedAt,
               undefined,
-              era5Outcome.daily
+              era5Valid ? era5Outcome!.daily : recentDailyParsed
             )
           : null;
 
@@ -1954,7 +2143,7 @@ async function startServer() {
 
       const outlook = computeDroughtOutlook({
         issuedAt,
-        waterSeries: era5Outcome.monthly,
+        waterSeries,
         precipSeries: spiSource,
         spi1,
         spi3,
@@ -1968,8 +2157,8 @@ async function startServer() {
 
       res.json({
         unavailable: false,
-        cached: era5Outcome.state === 'cached',
-        statusState: era5Outcome.state,
+        cached: era5Valid ? era5Outcome!.state === 'cached' : false,
+        statusState: era5Valid ? era5Outcome!.state : 'success',
         coordinates: { lat: Math.round(lat * 10000) / 10000, lon: Math.round(lon * 10000) / 10000 },
         location: locationRes.status === 'fulfilled' ? locationRes.value : null,
         outlook,
@@ -2000,9 +2189,10 @@ async function startServer() {
       const histEnd = archiveEndDate;
       const histStart = new Date(Date.now() - 92 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
 
-      const [locationRes, nasaRes, era5Res, histFcRes] = await Promise.allSettled([
+      const [locationRes, nasaRes, nasaDailyRes, era5Res, histFcRes] = await Promise.allSettled([
         verifyLocationCoords(lat, lon),
         fetchNasaMonthlyCached(lat, lon, forceRefresh),
+        fetchNasaRecentDailyCached(lat, lon, forceRefresh),
         openMeteoEra5Manager.getArchiveData({
           lat,
           lon,
@@ -2015,7 +2205,28 @@ async function startServer() {
       ]);
 
       const era5Outcome = era5Res.status === 'fulfilled' ? era5Res.value : null;
-      if (!era5Outcome || era5Outcome.state === 'rate_limited' || era5Outcome.state === 'service_unavailable') {
+      const elevationM =
+        locationRes.status === 'fulfilled'
+          ? (locationRes.value as { nearestTown?: { elevationM?: number } | null })?.nearestTown?.elevationM
+          : undefined;
+      const nasaParsed =
+        nasaRes.status === 'fulfilled'
+          ? parseNasaPowerWaterBalance(
+              nasaRes.value,
+              lat,
+              nasaDailyRes.status === 'fulfilled' ? nasaDailyRes.value : undefined,
+              elevationM
+            )
+          : { monthlyPrecip: [], monthlyWater: [], monthlyWetness: [] };
+      const nasaMonthly = nasaParsed.monthlyPrecip;
+
+      const era5Valid =
+        era5Outcome &&
+        era5Outcome.state !== 'rate_limited' &&
+        era5Outcome.state !== 'service_unavailable' &&
+        era5Outcome.monthly.length >= 180;
+
+      if (!era5Valid && nasaParsed.monthlyWater.length < 180) {
         const isRate = era5Outcome?.state === 'rate_limited';
         const retryAfterSeconds = era5Outcome?.retryAfterMs ? Math.ceil(era5Outcome.retryAfterMs / 1000) : null;
         if (isRate && retryAfterSeconds) res.setHeader('Retry-After', String(retryAfterSeconds));
@@ -2031,15 +2242,15 @@ async function startServer() {
         return;
       }
 
-      const nasaMonthly = nasaRes.status === 'fulfilled' ? parseNasaPowerMonthlyPrecip(nasaRes.value) : [];
+      const waterSeries = era5Valid ? era5Outcome!.monthly : nasaParsed.monthlyWater;
       const precipSeries =
         nasaMonthly.length >= 180
           ? nasaMonthly
-          : era5Outcome.monthly.map((m) => ({ year: m.year, month: m.month, precipMm: m.precipMm }));
+          : era5Outcome!.monthly.map((m) => ({ year: m.year, month: m.month, precipMm: m.precipMm }));
 
       const nwpVerification =
-        histFcRes.status === 'fulfilled' && histFcRes.value.payload
-          ? evaluateArchivedNwpVerification(histFcRes.value.payload, era5Outcome.daily)
+        era5Valid && histFcRes.status === 'fulfilled' && histFcRes.value.payload
+          ? evaluateArchivedNwpVerification(histFcRes.value.payload, era5Outcome!.daily)
           : undefined;
 
       const locInfo =
@@ -2052,7 +2263,7 @@ async function startServer() {
 
       const validation = runChronologicalScientificValidation({
         locationLabel,
-        waterSeries: era5Outcome.monthly,
+        waterSeries,
         precipSeries,
         nwpVerification,
       });
@@ -2122,7 +2333,7 @@ async function startServer() {
 
       res.json({
         unavailable: false,
-        cached: era5Outcome.state === 'cached',
+        cached: era5Valid ? era5Outcome!.state === 'cached' : false,
         retrievedAt,
         coordinates: { lat: Math.round(lat * 10000) / 10000, lon: Math.round(lon * 10000) / 10000 },
         location: locationRes.status === 'fulfilled' ? locationRes.value : null,

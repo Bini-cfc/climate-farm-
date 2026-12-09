@@ -1,14 +1,16 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AlertTriangle } from 'lucide-react';
 import {
-  amDayRangeLabel,
-  amDroughtStatus,
-  amDynamicSummary,
-  amHorizonLabel,
-  amMonthLabel,
-  amProviderLabel,
-  amTendencyLabel,
-} from '../lib/amharicText';
+  bi,
+  txDayRangeLabel,
+  txDroughtStatus,
+  txDynamicSummary,
+  txHorizonLabel,
+  txMonthLabel,
+  txProviderLabel,
+  txTendencyLabel,
+  type SiteLanguage,
+} from '../lib/bilingualText';
 import type { DatasetQualityReport } from '../lib/dataQuality';
 import type {
   SeasonalOutlookSummary,
@@ -32,6 +34,7 @@ interface RainfallApiResponse {
   statusState?: ForecastStatusState;
   cachedAt?: string | null;
   retainedPreviousValid?: boolean;
+  retainedReason?: 'rate_limited' | 'service_unavailable';
   retryAfterSeconds?: number | null;
   statusMessage?: string;
   coordinates?: { lat: number; lon: number };
@@ -44,6 +47,7 @@ interface RainfallApiResponse {
 }
 
 interface RainfallForecastViewProps {
+  language: SiteLanguage;
   location: SharedLocationState;
   onChangeLocation: (next: SharedLocationState) => void;
   boundaries: SpatialBoundaryOption[];
@@ -55,6 +59,7 @@ const rainfallClientScheduler = new CoordinatedLocationFetcher<RainfallApiRespon
 });
 
 export function RainfallForecastView({
+  language,
   location,
   onChangeLocation,
   boundaries,
@@ -86,7 +91,7 @@ export function RainfallForecastView({
           const json = (await res.json()) as RainfallApiResponse;
           if (!res.ok || json.unavailable || !json.forecast) {
             const err = new Error(
-              json.error || `Open-Meteo የዝናብ ትንበያ HTTP ${res.status}`
+              json.error || `Open-Meteo Rainfall Forecast HTTP ${res.status}`
             ) as Error & { statusCode?: number; statusState?: ForecastStatusState };
             err.statusCode = res.status;
             err.statusState =
@@ -102,7 +107,7 @@ export function RainfallForecastView({
             ...cachedData,
             cached: true,
             statusState: 'cached',
-            statusMessage: 'ቀደም ሲል የተገኘ ትክክለኛ የዝናብ ትንበያ እየታየ ነው።',
+            retainedPreviousValid: false,
           });
         },
         onStartNetwork: () => {
@@ -127,7 +132,7 @@ export function RainfallForecastView({
           const msg =
             typedErr instanceof Error
               ? typedErr.message
-              : 'የዝናብ ትንበያውን ማግኘት አልተቻለም።';
+              : 'Unable to fetch rainfall forecast.';
 
           if (previousValid) {
             setErrorState(null);
@@ -136,7 +141,7 @@ export function RainfallForecastView({
               cached: true,
               statusState: 'cached',
               retainedPreviousValid: true,
-              statusMessage: `ቀጥታ ማደስ ${errState === 'rate_limited' ? 'ተገድቧል' : 'አልተሳካም'}፤ ቀደም ሲል የተገኘው ትክክለኛ ትንበያ እየታየ ነው።`,
+              retainedReason: errState,
             });
             return;
           }
@@ -200,24 +205,35 @@ export function RainfallForecastView({
   const hInnerH = hourlyChartH - hPadT - hPadB;
   const maxHourlyMm = Math.max(2, ...visibleHours.map((h) => h.precipitationMm ?? 0));
 
+  const mmUnit = bi(language, 'mm', 'ሚሜ');
+  const unavailLabel = bi(language, 'Unavailable', 'አይገኝም');
+
   return (
     <div className="space-y-6">
       {/* Header */}
       <div className="flex flex-wrap items-baseline justify-between gap-2">
         <div>
-          <h1 className="text-xl font-semibold text-slate-900">የዝናብ ትንበያ</h1>
+          <h1 className="text-xl font-semibold text-slate-900">
+            {bi(language, 'Rainfall Forecast', 'የዝናብ ትንበያ')}
+          </h1>
           <p className="text-xs text-slate-500 mt-0.5">
-            የሚጠበቅ ዝናብ (ሚሜ)፣ የዝናብ እድል (%) እና ከታሪካዊ መደበኛው ጋር ያለው ልዩነት።
+            {bi(
+              language,
+              'Expected rainfall (mm), precipitation probability (%), and departure from historical normal.',
+              'የሚጠበቅ ዝናብ (ሚሜ)፣ የዝናብ እድል (%) እና ከታሪካዊ መደበኛው ጋር ያለው ልዩነት።'
+            )}
           </p>
         </div>
         {forecast && (
           <span className="text-xs font-mono text-slate-500 tabular-nums">
-            ተሻሽሏል {forecast.retrievedAt.slice(0, 16).replace('T', ' ')} UTC · {amProviderLabel(forecast.provider)}
+            {bi(language, 'Updated', 'ተሻሽሏል')} {forecast.retrievedAt.slice(0, 16).replace('T', ' ')} UTC ·{' '}
+            {txProviderLabel(language, forecast.provider)}
           </span>
         )}
       </div>
 
       <CompactLocationBar
+        language={language}
         location={location}
         onChangeLocation={onChangeLocation}
         verifiedLocation={data?.location ?? null}
@@ -226,12 +242,23 @@ export function RainfallForecastView({
         onRefresh={() => loadForecast(location.lat, location.lon, { forceRefresh: true, immediate: true })}
       />
 
-      {!loading && data?.retainedPreviousValid && data.statusMessage && (
+      {!loading && data?.retainedPreviousValid && (
         <div
           role="status"
           className="border border-amber-200 bg-amber-50/50 text-amber-900 rounded-md px-4 py-2 text-xs"
         >
-          <span className="font-medium">የተቀመጠ ትንበያ:</span> {amDynamicSummary(data.statusMessage)}
+          <span className="font-medium">{bi(language, 'Cached forecast:', 'የተቀመጠ ትንበያ:')}</span>{' '}
+          {data.retainedReason === 'rate_limited'
+            ? bi(
+                language,
+                'Live refresh is temporarily rate-limited; displaying the last verified forecast.',
+                'ቀጥታ ማደስ ተገድቧል፤ ቀደም ሲል የተገኘው ትክክለኛ ትንበያ እየታየ ነው።'
+              )
+            : bi(
+                language,
+                'Live refresh failed; displaying the last verified forecast.',
+                'ቀጥታ ማደስ አልተሳካም፤ ቀደም ሲል የተገኘው ትክክለኛ ትንበያ እየታየ ነው።'
+              )}
         </div>
       )}
 
@@ -264,10 +291,10 @@ export function RainfallForecastView({
             <div>
               <h2 className="text-sm font-semibold text-slate-900">
                 {errorState.state === 'rate_limited'
-                  ? 'ጥያቄ በጊዜያዊነት ተገድቧል: Open-Meteo'
-                  : 'የዝናብ ትንበያ አይገኝም'}
+                  ? bi(language, 'Rate Limited: Open-Meteo', 'ጥያቄ በጊዜያዊነት ተገድቧል: Open-Meteo')
+                  : bi(language, 'Rainfall Forecast Unavailable', 'የዝናብ ትንበያ አይገኝም')}
               </h2>
-              <p className="text-xs text-slate-600 mt-1">{amDynamicSummary(errorState.message)}</p>
+              <p className="text-xs text-slate-600 mt-1">{txDynamicSummary(language, errorState.message)}</p>
             </div>
           </div>
           <button
@@ -275,7 +302,7 @@ export function RainfallForecastView({
             onClick={() => loadForecast(location.lat, location.lon, { forceRefresh: true, immediate: true })}
             className="px-3.5 py-1.5 rounded bg-emerald-800 text-white text-xs font-medium hover:bg-emerald-900"
           >
-            እንደገና ሞክር
+            {bi(language, 'Retry', 'እንደገና ሞክር')}
           </button>
         </div>
       )}
@@ -284,68 +311,79 @@ export function RainfallForecastView({
         <>
           {forecast.missingDataWarnings.length > 0 && (
             <div className="border border-amber-200 bg-amber-50/40 rounded-md px-4 py-2 text-xs text-amber-900">
-              የጎደለ መረጃ ማስታወቂያ: {forecast.missingDataWarnings.map((w) => amDynamicSummary(w)).join(' ')}
+              {bi(language, 'Missing data notice:', 'የጎደለ መረጃ ማስታወቂያ:')}{' '}
+              {forecast.missingDataWarnings.map((w) => txDynamicSummary(language, w)).join(' ')}
             </div>
           )}
 
           {/* 3 Primary Supporting Metrics */}
           <div className="grid grid-cols-1 md:grid-cols-3 border border-slate-200 rounded-md divide-y md:divide-y-0 md:divide-x divide-slate-200 bg-white">
             <div className="p-4 space-y-1">
-              <div className="text-xs text-slate-500">ዛሬ የሚጠበቅ · እድል</div>
+              <div className="text-xs text-slate-500">
+                {bi(language, 'Expected Today · Probability', 'ዛሬ የሚጠበቅ · እድል')}
+              </div>
               <div className="flex items-baseline gap-3 font-mono tabular-nums">
                 <span className="text-2xl font-semibold text-slate-900">
                   {forecast.todayExpectedRainfallMm !== null
-                    ? `${forecast.todayExpectedRainfallMm.toFixed(1)} ሚሜ`
-                    : 'አይገኝም'}
+                    ? `${forecast.todayExpectedRainfallMm.toFixed(1)} ${mmUnit}`
+                    : unavailLabel}
                 </span>
                 <span className="text-sm font-medium text-emerald-800">
                   {forecast.todayProbabilityPct !== null
-                    ? `${forecast.todayProbabilityPct}% እድል`
-                    : 'አይገኝም'}
+                    ? `${forecast.todayProbabilityPct}% ${bi(language, 'chance', 'እድል')}`
+                    : unavailLabel}
                 </span>
               </div>
               <div className="text-[11px] text-slate-500 font-mono tabular-nums">
-                ዝናብ ብቻ: {forecast.todayRainOnlyMm !== null ? `${forecast.todayRainOnlyMm} ሚሜ` : 'አይገኝም'} · መጠን ≠ እድል
+                {bi(language, 'Rain only:', 'ዝናብ ብቻ:')}{' '}
+                {forecast.todayRainOnlyMm !== null ? `${forecast.todayRainOnlyMm} ${mmUnit}` : unavailLabel} ·{' '}
+                {bi(language, 'Amount ≠ Prob', 'መጠን ≠ እድል')}
               </div>
             </div>
 
             <div className="p-4 space-y-1">
-              <div className="text-xs text-slate-500">የ5 ቀን የሚጠበቅ ድምር</div>
+              <div className="text-xs text-slate-500">
+                {bi(language, '5-Day Expected Total', 'የ5 ቀን የሚጠበቅ ድምር')}
+              </div>
               <div className="flex items-baseline gap-3 font-mono tabular-nums">
                 <span className="text-2xl font-semibold text-slate-900">
                   {forecast.fiveDayExpectedTotalMm !== null
-                    ? `${forecast.fiveDayExpectedTotalMm.toFixed(1)} ሚሜ`
-                    : 'አይገኝም'}
+                    ? `${forecast.fiveDayExpectedTotalMm.toFixed(1)} ${mmUnit}`
+                    : unavailLabel}
                 </span>
                 <span className="text-sm font-medium text-emerald-800">
                   {forecast.fiveDayMaxProbabilityPct !== null
-                    ? `ከፍተኛ ${forecast.fiveDayMaxProbabilityPct}%`
+                    ? `${bi(language, 'Peak', 'ከፍተኛ')} ${forecast.fiveDayMaxProbabilityPct}%`
                     : ''}
                 </span>
               </div>
               <div className="text-[11px] text-slate-500 font-mono tabular-nums">
-                የ5 ቀን ድምር የአየር ትንበያ
+                {bi(language, 'Cumulative 5-day NWP rainfall', 'የ5 ቀን ድምር የአየር ትንበያ')}
               </div>
             </div>
 
             <div className="p-4 space-y-1">
-              <div className="text-xs text-slate-500">የ1–3 ቀን ልዩነት እና መደበኛ</div>
+              <div className="text-xs text-slate-500">
+                {bi(language, '1–3 Day Spread & Normal', 'የ1–3 ቀን ልዩነት እና መደበኛ')}
+              </div>
               <div className="flex items-baseline gap-3 font-mono tabular-nums">
                 <span className="text-2xl font-semibold text-slate-900">
                   {shortTermWindow?.uncertaintyMm !== null && shortTermWindow?.uncertaintyMm !== undefined
-                    ? `±${shortTermWindow.uncertaintyMm.toFixed(1)} ሚሜ`
-                    : '± አይገኝም'}
+                    ? `±${shortTermWindow.uncertaintyMm.toFixed(1)} ${mmUnit}`
+                    : `± ${unavailLabel}`}
                 </span>
                 <span className="text-xs text-slate-600">
                   {shortTermWindow?.uncertaintyLevel
-                    ? amDroughtStatus(shortTermWindow.uncertaintyLevel)
-                    : 'የሞዴል ልዩነት'}
+                    ? txDroughtStatus(language, shortTermWindow.uncertaintyLevel)
+                    : bi(language, 'Model spread', 'የሞዴል ልዩነት')}
                 </span>
               </div>
               <div className="text-[11px] text-slate-500 font-mono tabular-nums">
                 {shortTermWindow?.anomalyMm !== null && shortTermWindow?.anomalyMm !== undefined
-                  ? `ከታሪካዊ መደበኛው ጋር: ${shortTermWindow.anomalyMm >= 0 ? '+' : ''}${shortTermWindow.anomalyMm.toFixed(1)} ሚሜ`
-                  : 'ከታሪካዊ መደበኛ ጋር ንጽጽር'}
+                  ? `${bi(language, 'vs. historical normal:', 'ከታሪካዊ መደበኛው ጋር:')} ${
+                      shortTermWindow.anomalyMm >= 0 ? '+' : ''
+                    }${shortTermWindow.anomalyMm.toFixed(1)} ${mmUnit}`
+                  : bi(language, 'Departure from normal', 'ከታሪካዊ መደበኛ ጋር ንጽጽር')}
               </div>
             </div>
           </div>
@@ -355,20 +393,24 @@ export function RainfallForecastView({
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <h2 className="text-sm font-semibold text-slate-900">
-                  ዕለታዊ የዝናብ ትንበያ ከቅርብ ጊዜ መለኪያ እና ታሪካዊ መደበኛ ጋር
+                  {bi(
+                    language,
+                    'Daily Rainfall Forecast with Recent Observations & Historical Normal',
+                    'ዕለታዊ የዝናብ ትንበያ ከቅርብ ጊዜ መለኪያ እና ታሪካዊ መደበኛ ጋር'
+                  )}
                 </h2>
                 <div className="flex flex-wrap items-center gap-4 text-[11px] text-slate-600 mt-1">
                   <span className="inline-flex items-center gap-1.5">
                     <span className="w-2.5 h-2.5 bg-slate-400 inline-block rounded-xs" />
-                    ያለፈው መለኪያ
+                    {bi(language, 'Recent observed', 'ያለፈው መለኪያ')}
                   </span>
                   <span className="inline-flex items-center gap-1.5">
                     <span className="w-2.5 h-2.5 bg-emerald-700 inline-block rounded-xs" />
-                    ትንበያ (ሚሜ)
+                    {bi(language, 'Forecast (mm)', 'ትንበያ (ሚሜ)')}
                   </span>
                   <span className="inline-flex items-center gap-1.5">
                     <span className="w-3.5 h-0.5 bg-slate-900 inline-block" />
-                    ታሪካዊ መደበኛ
+                    {bi(language, 'Historical normal', 'ታሪካዊ መደበኛ')}
                   </span>
                   {forecast.ecmwfAvailable && (
                     <span className="inline-flex items-center gap-1.5">
@@ -391,7 +433,7 @@ export function RainfallForecastView({
                         : 'text-slate-600 hover:bg-slate-50'
                     }`}
                   >
-                    {w === '7d' ? 'አጭር' : 'ሙሉ ጊዜ'}
+                    {w === '7d' ? bi(language, 'Short', 'አጭር') : bi(language, 'Full range', 'ሙሉ ጊዜ')}
                   </button>
                 ))}
               </div>
@@ -402,7 +444,11 @@ export function RainfallForecastView({
                 viewBox={`0 0 ${dailyChartW} ${dailyChartH}`}
                 className="w-full h-auto min-w-[500px]"
                 role="img"
-                aria-label="ዕለታዊ የዝናብ ትንበያ እና ታሪካዊ መደበኛ ግራፍ"
+                aria-label={bi(
+                  language,
+                  'Daily rainfall forecast and historical normal chart',
+                  'ዕለታዊ የዝናብ ትንበያ እና ታሪካዊ መደበኛ ግራፍ'
+                )}
               >
                 {[0, 0.25, 0.5, 0.75, 1].map((frac) => {
                   const y = padT + innerH * (1 - frac);
@@ -416,7 +462,7 @@ export function RainfallForecastView({
                     </g>
                   );
                 })}
-                <text x={8} y={12} fontSize="10" fill="#475569">ሚሜ</text>
+                <text x={8} y={12} fontSize="10" fill="#475569">{mmUnit}</text>
 
                 {dailySeries.map((day, idx) => {
                   const slotW = innerW / Math.max(1, dailySeries.length);
@@ -477,7 +523,7 @@ export function RainfallForecastView({
                           fill="#15803d"
                           fontWeight="600"
                         >
-                          ዛሬ
+                          {bi(language, 'Today', 'ዛሬ')}
                         </text>
                       )}
                     </g>
@@ -526,19 +572,29 @@ export function RainfallForecastView({
                 <>
                   <span>
                     {dailySeries[hoveredDayIdx].date} (
-                    {dailySeries[hoveredDayIdx].isForecast ? 'ትንበያ' : 'ያለፈው መለኪያ'})
+                    {dailySeries[hoveredDayIdx].isForecast
+                      ? bi(language, 'Forecast', 'ትንበያ')
+                      : bi(language, 'Recent observed', 'ያለፈው መለኪያ')}
+                    )
                   </span>
                   <span>
-                    የሚጠበቅ: {dailySeries[hoveredDayIdx].precipitationSumMm ?? 'አይገኝም'} ሚሜ · እድል:{' '}
+                    {bi(language, 'Expected:', 'የሚጠበቅ:')}{' '}
+                    {dailySeries[hoveredDayIdx].precipitationSumMm ?? unavailLabel} {mmUnit} ·{' '}
+                    {bi(language, 'Prob:', 'እድል:')}{' '}
                     {dailySeries[hoveredDayIdx].precipitationProbabilityMaxPct !== null
                       ? `${dailySeries[hoveredDayIdx].precipitationProbabilityMaxPct}%`
-                      : 'አይገኝም'}{' '}
-                    · መደበኛ: {dailySeries[hoveredDayIdx].historicalSeasonalMeanMm ?? 'አይገኝም'} ሚሜ
+                      : unavailLabel}{' '}
+                    · {bi(language, 'Normal:', 'መደበኛ:')}{' '}
+                    {dailySeries[hoveredDayIdx].historicalSeasonalMeanMm ?? unavailLabel} {mmUnit}
                   </span>
                 </>
               ) : (
                 <span className="font-sans text-slate-500">
-                  ዕለታዊ የሚጠበቅ ዝናብ (ሚሜ)፣ እድል (%) እና ታሪካዊ መደበኛን ለማየት ጠቋሚውን በቀናቱ ላይ ያሳርፉ።
+                  {bi(
+                    language,
+                    'Hover over any day to inspect expected rainfall (mm), probability (%), and historical normal.',
+                    'ዕለታዊ የሚጠበቅ ዝናብ (ሚሜ)፣ እድል (%) እና ታሪካዊ መደበኛን ለማየት ጠቋሚውን በቀናቱ ላይ ያሳርፉ።'
+                  )}
                 </span>
               )}
             </div>
@@ -548,8 +604,12 @@ export function RainfallForecastView({
           {fiveDayTimeline.length > 0 && (
             <section className="border border-slate-200 rounded-md bg-white overflow-hidden">
               <div className="px-4 py-2.5 border-b border-slate-100 flex items-center justify-between text-xs">
-                <span className="font-semibold text-slate-900">የ5 ቀን የዝናብ ትንበያ</span>
-                <span className="text-slate-500">ዕለታዊ ድምር (ሚሜ) እና እድል (%)</span>
+                <span className="font-semibold text-slate-900">
+                  {bi(language, '5-Day Rainfall Forecast', 'የ5 ቀን የዝናብ ትንበያ')}
+                </span>
+                <span className="text-slate-500">
+                  {bi(language, 'Daily totals (mm) and probability (%)', 'ዕለታዊ ድምር (ሚሜ) እና እድል (%)')}
+                </span>
               </div>
               <div className="grid grid-cols-2 sm:grid-cols-5 divide-y sm:divide-y-0 sm:divide-x divide-slate-100">
                 {fiveDayTimeline.map((day) => {
@@ -557,15 +617,17 @@ export function RainfallForecastView({
                   return (
                     <div key={day.date} className="p-3.5 space-y-1">
                       <div className="text-xs font-medium text-slate-900">
-                        {isToday ? 'ዛሬ' : day.date.slice(5)}
+                        {isToday ? bi(language, 'Today', 'ዛሬ') : day.date.slice(5)}
                       </div>
                       <div className="text-lg font-semibold font-mono tabular-nums text-emerald-800">
-                        {day.precipitationSumMm !== null ? `${day.precipitationSumMm.toFixed(1)} ሚሜ` : 'አይገኝም'}
+                        {day.precipitationSumMm !== null
+                          ? `${day.precipitationSumMm.toFixed(1)} ${mmUnit}`
+                          : unavailLabel}
                       </div>
                       <div className="text-[11px] font-mono tabular-nums text-slate-600">
                         {day.precipitationProbabilityMaxPct !== null
-                          ? `${day.precipitationProbabilityMaxPct}% እድል`
-                          : 'እድል አይገኝም'}
+                          ? `${day.precipitationProbabilityMaxPct}% ${bi(language, 'chance', 'እድል')}`
+                          : bi(language, 'Prob unavailable', 'እድል አይገኝም')}
                       </div>
                       <div className="text-[11px] font-mono tabular-nums text-slate-400">
                         {day.tempMinC !== null && day.tempMaxC !== null
@@ -582,13 +644,26 @@ export function RainfallForecastView({
           {/* Expandable Secondary Details */}
           <div className="border border-slate-200 rounded-md overflow-hidden">
             <ExpandableSection
-              title="በሰዓት የተከፋፈለ የዝናብ ትንበያ እና እድል"
-              summary={`ቀጣይ ${hourlyRange === 120 ? '5 ቀናት' : `${hourlyRange} ሰዓታት`} · የሰዓት መጠን (ሚሜ/ሰ) እና እድል (%)`}
+              language={language}
+              title={bi(
+                language,
+                'Hourly Rainfall & Precipitation Probability',
+                'በሰዓት የተከፋፈለ የዝናብ ትንበያ እና እድል'
+              )}
+              summary={
+                language === 'am'
+                  ? `ቀጣይ ${hourlyRange === 120 ? '5 ቀናት' : `${hourlyRange} ሰዓታት`} · የሰዓት መጠን (ሚሜ/ሰ) እና እድል (%)`
+                  : `Next ${hourlyRange === 120 ? '5 days' : `${hourlyRange} hours`} · Hourly rate (mm/h) & probability (%)`
+              }
             >
               <div className="space-y-3 pt-2">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-xs text-slate-500">
-                    አረንጓዴ አሞሌዎች የዝናብ መጠንን (ሚሜ/ሰ)፤ የተቆራረጠው መስመር የዝናብ እድልን (%) ያሳያሉ።
+                    {bi(
+                      language,
+                      'Green bars show hourly rainfall rate (mm/h); dashed line shows precipitation probability (%).',
+                      'አረንጓዴ አሞሌዎች የዝናብ መጠንን (ሚሜ/ሰ)፤ የተቆራረጠው መስመር የዝናብ እድልን (%) ያሳያሉ።'
+                    )}
                   </span>
                   <div className="inline-flex items-center border border-slate-200 rounded p-0.5">
                     {([24, 48, 120] as const).map((hrs) => (
@@ -602,7 +677,9 @@ export function RainfallForecastView({
                             : 'text-slate-600 hover:bg-slate-50'
                         }`}
                       >
-                        {hrs === 120 ? '5 ቀናት' : `${hrs}ሰ`}
+                        {hrs === 120
+                          ? bi(language, '5d', '5 ቀናት')
+                          : `${hrs}${bi(language, 'h', 'ሰ')}`}
                       </button>
                     ))}
                   </div>
@@ -613,7 +690,11 @@ export function RainfallForecastView({
                     viewBox={`0 0 ${hourlyChartW} ${hourlyChartH}`}
                     className="w-full h-auto min-w-[460px]"
                     role="img"
-                    aria-label="በሰዓት የተከፋፈለ የዝናብ መጠን እና እድል"
+                    aria-label={bi(
+                      language,
+                      'Hourly rainfall rate and probability chart',
+                      'በሰዓት የተከፋፈለ የዝናብ መጠን እና እድል'
+                    )}
                   >
                     {[0, 0.25, 0.5, 0.75, 1].map((frac) => {
                       const y = hPadT + hInnerH * (1 - frac);
@@ -631,8 +712,12 @@ export function RainfallForecastView({
                         </g>
                       );
                     })}
-                    <text x={8} y={12} fontSize="9.5" fill="#15803d">ሚሜ/ሰ</text>
-                    <text x={hourlyChartW - 38} y={12} fontSize="9.5" fill="#475569">እድል%</text>
+                    <text x={8} y={12} fontSize="9.5" fill="#15803d">
+                      {bi(language, 'mm/h', 'ሚሜ/ሰ')}
+                    </text>
+                    <text x={hourlyChartW - 38} y={12} fontSize="9.5" fill="#475569">
+                      {bi(language, 'Prob%', 'እድል%')}
+                    </text>
 
                     {visibleHours.map((hr, idx) => {
                       const slotW = hInnerW / Math.max(1, visibleHours.length);
@@ -669,7 +754,8 @@ export function RainfallForecastView({
                               fill="#64748b"
                               fontFamily="monospace"
                             >
-                              {hr.timeIso.slice(5, 10)} {hr.timeIso.slice(11, 13)}ሰ
+                              {hr.timeIso.slice(5, 10)} {hr.timeIso.slice(11, 13)}
+                              {bi(language, 'h', 'ሰ')}
                             </text>
                           )}
                         </g>
@@ -700,10 +786,13 @@ export function RainfallForecastView({
                   <div className="text-xs font-mono tabular-nums text-slate-700 pt-1 border-t border-slate-100 flex flex-wrap justify-between gap-2">
                     <span>{visibleHours[hoveredHourIdx].timeIso.replace('T', ' ')}</span>
                     <span>
-                      ዝናብ: {visibleHours[hoveredHourIdx].precipitationMm ?? 'አይገኝም'} ሚሜ · እድል:{' '}
-                      {visibleHours[hoveredHourIdx].precipitationProbabilityPct ?? 'አይገኝም'}% ·{' '}
-                      {visibleHours[hoveredHourIdx].temperature2mC ?? 'አይገኝም'}°C · እርጥበት{' '}
-                      {visibleHours[hoveredHourIdx].relativeHumidity2mPct ?? 'አይገኝም'}%
+                      {bi(language, 'Rain:', 'ዝናብ:')}{' '}
+                      {visibleHours[hoveredHourIdx].precipitationMm ?? unavailLabel} {mmUnit} ·{' '}
+                      {bi(language, 'Prob:', 'እድል:')}{' '}
+                      {visibleHours[hoveredHourIdx].precipitationProbabilityPct ?? unavailLabel}% ·{' '}
+                      {visibleHours[hoveredHourIdx].temperature2mC ?? unavailLabel}°C ·{' '}
+                      {bi(language, 'RH', 'እርጥበት')}{' '}
+                      {visibleHours[hoveredHourIdx].relativeHumidity2mPct ?? unavailLabel}%
                     </span>
                   </div>
                 )}
@@ -711,27 +800,49 @@ export function RainfallForecastView({
             </ExpandableSection>
 
             <ExpandableSection
-              title="የ14 ቀን ሰንጠረዥ፣ የትንበያ ክፍሎች እና የ92 ቀን ወቅታዊ አዝማሚያ"
-              summary="1–3 ቀን፣ 4–7 ቀን፣ 8–14 ቀን · የECMWF ንጽጽር · ወርሃዊ ስብስብ ትንበያ"
+              language={language}
+              title={bi(
+                language,
+                '14-Day Breakdown, Horizon Windows & 92-Day Seasonal Trend',
+                'የ14 ቀን ሰንጠረዥ፣ የትንበያ ክፍሎች እና የ92 ቀን ወቅታዊ አዝማሚያ'
+              )}
+              summary={bi(
+                language,
+                '1–3d, 4–7d, 8–14d horizons · ECMWF comparison · Monthly ensemble outlook',
+                '1–3 ቀን፣ 4–7 ቀን፣ 8–14 ቀን · የECMWF ንጽጽር · ወርሃዊ ስብስብ ትንበያ'
+              )}
             >
               <div className="space-y-5 pt-2">
                 {forecast.horizonWindows.length > 0 && (
                   <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
                     {forecast.horizonWindows.map((win) => (
                       <div key={win.id} className="border border-slate-200 rounded p-3 space-y-1">
-                        <div className="font-medium text-slate-900">{amHorizonLabel(win.label)}</div>
+                        <div className="font-medium text-slate-900">
+                          {txHorizonLabel(language, win.label)}
+                        </div>
                         <div className="text-[11px] font-mono text-slate-500">
-                          {amDayRangeLabel(win.dayRangeLabel)}
+                          {txDayRangeLabel(language, win.dayRangeLabel)}
                         </div>
                         <div className="text-base font-semibold font-mono tabular-nums text-slate-900 pt-1">
-                          {win.expectedRainfallMm !== null ? `${win.expectedRainfallMm.toFixed(1)} ሚሜ` : 'አይገኝም'}{' '}
+                          {win.expectedRainfallMm !== null
+                            ? `${win.expectedRainfallMm.toFixed(1)} ${mmUnit}`
+                            : unavailLabel}{' '}
                           <span className="text-xs font-normal text-slate-500">
-                            ± {win.uncertaintyMm !== null ? `${win.uncertaintyMm.toFixed(1)} ሚሜ` : 'አይገኝም'}
+                            ±{' '}
+                            {win.uncertaintyMm !== null
+                              ? `${win.uncertaintyMm.toFixed(1)} ${mmUnit}`
+                              : unavailLabel}
                           </span>
                         </div>
                         <div className="text-[11px] font-mono text-slate-600">
-                          ECMWF: {win.ecmwfRainfallMm !== null ? `${win.ecmwfRainfallMm.toFixed(1)} ሚሜ` : 'አይገኝም'} · መደበኛ:{' '}
-                          {win.historicalSeasonalMeanMm !== null ? `${win.historicalSeasonalMeanMm.toFixed(1)} ሚሜ` : 'አይገኝም'}
+                          ECMWF:{' '}
+                          {win.ecmwfRainfallMm !== null
+                            ? `${win.ecmwfRainfallMm.toFixed(1)} ${mmUnit}`
+                            : unavailLabel}{' '}
+                          · {bi(language, 'Normal:', 'መደበኛ:')}{' '}
+                          {win.historicalSeasonalMeanMm !== null
+                            ? `${win.historicalSeasonalMeanMm.toFixed(1)} ${mmUnit}`
+                            : unavailLabel}
                         </div>
                       </div>
                     ))}
@@ -742,15 +853,18 @@ export function RainfallForecastView({
                   <div className="space-y-2">
                     <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                       <span className="font-medium text-slate-900">
-                        የ92 ቀን ወቅታዊ ወርሃዊ አዝማሚያ ({amMonthLabel(seasonal.forecastWindowLabel)})
+                        {bi(language, '92-Day Seasonal Monthly Trend', 'የ92 ቀን ወቅታዊ ወርሃዊ አዝማሚያ')} (
+                        {txMonthLabel(language, seasonal.forecastWindowLabel)})
                       </span>
-                      <span className="text-slate-500">{amProviderLabel(seasonal.provider)}</span>
+                      <span className="text-slate-500">{txProviderLabel(language, seasonal.provider)}</span>
                     </div>
                     <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
                       {seasonal.months.map((m) => (
                         <div key={m.monthKey} className="border border-slate-200 rounded p-3 space-y-1">
                           <div className="flex items-center justify-between gap-2">
-                            <span className="font-medium text-slate-900">{amMonthLabel(m.label)}</span>
+                            <span className="font-medium text-slate-900">
+                              {txMonthLabel(language, m.label)}
+                            </span>
                             <span
                               className={
                                 m.tendencyLabel.includes('Below')
@@ -760,19 +874,22 @@ export function RainfallForecastView({
                                     : 'text-slate-600'
                               }
                             >
-                              {amTendencyLabel(m.tendencyLabel)}
+                              {txTendencyLabel(language, m.tendencyLabel)}
                             </span>
                           </div>
                           <div className="font-mono tabular-nums text-sm font-semibold text-slate-900">
-                            {m.ensembleMeanMm !== null ? `${m.ensembleMeanMm} ሚሜ` : 'አይገኝም'}
+                            {m.ensembleMeanMm !== null ? `${m.ensembleMeanMm} ${mmUnit}` : unavailLabel}
                           </div>
                           <div className="text-[11px] font-mono text-slate-500">
-                            P10–P90: {m.ensembleP10Mm ?? '—'}–{m.ensembleP90Mm ?? '—'} ሚሜ ({m.ensembleMembersCount} አባላት)
+                            P10–P90: {m.ensembleP10Mm ?? '—'}–{m.ensembleP90Mm ?? '—'} {mmUnit} (
+                            {m.ensembleMembersCount} {bi(language, 'members', 'አባላት')})
                           </div>
                         </div>
                       ))}
                     </div>
-                    <p className="text-[11px] text-slate-500">{amDynamicSummary(seasonal.limitationNote)}</p>
+                    <p className="text-[11px] text-slate-500">
+                      {txDynamicSummary(language, seasonal.limitationNote)}
+                    </p>
                   </div>
                 )}
 
@@ -780,13 +897,25 @@ export function RainfallForecastView({
                   <table className="w-full text-left text-xs border-collapse">
                     <thead>
                       <tr className="border-b border-slate-200 text-slate-500">
-                        <th className="py-2 pr-3 font-medium">ቀን</th>
-                        <th className="py-2 px-2 font-medium text-right">ትንበያ (ሚሜ)</th>
-                        <th className="py-2 px-2 font-medium text-right">ECMWF IFS (ሚሜ)</th>
-                        <th className="py-2 px-2 font-medium text-right">መደበኛ (ሚሜ)</th>
-                        <th className="py-2 px-2 font-medium text-right">ልዩነት</th>
-                        <th className="py-2 px-2 font-medium text-right">እድል (%)</th>
-                        <th className="py-2 pl-2 font-medium text-right">ሙቀት (°C)</th>
+                        <th className="py-2 pr-3 font-medium">{bi(language, 'Date', 'ቀን')}</th>
+                        <th className="py-2 px-2 font-medium text-right">
+                          {bi(language, 'Forecast (mm)', 'ትንበያ (ሚሜ)')}
+                        </th>
+                        <th className="py-2 px-2 font-medium text-right">
+                          ECMWF IFS ({mmUnit})
+                        </th>
+                        <th className="py-2 px-2 font-medium text-right">
+                          {bi(language, 'Normal (mm)', 'መደበኛ (ሚሜ)')}
+                        </th>
+                        <th className="py-2 px-2 font-medium text-right">
+                          {bi(language, 'Anomaly', 'ልዩነት')}
+                        </th>
+                        <th className="py-2 px-2 font-medium text-right">
+                          {bi(language, 'Prob (%)', 'እድል (%)')}
+                        </th>
+                        <th className="py-2 pl-2 font-medium text-right">
+                          {bi(language, 'Temp (°C)', 'ሙቀት (°C)')}
+                        </th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100 font-mono tabular-nums">
@@ -794,16 +923,22 @@ export function RainfallForecastView({
                         <tr key={row.date} className="hover:bg-slate-50">
                           <td className="py-2 pr-3 text-slate-900">
                             {row.date}
-                            {row.date === forecast.todayDate ? ' (ዛሬ)' : ''}
+                            {row.date === forecast.todayDate
+                              ? ` (${bi(language, 'Today', 'ዛሬ')})`
+                              : ''}
                           </td>
                           <td className="py-2 px-2 text-right font-semibold text-emerald-800">
                             {row.precipitationSumMm !== null ? row.precipitationSumMm.toFixed(1) : '—'}
                           </td>
                           <td className="py-2 px-2 text-right text-slate-700">
-                            {row.ecmwfPrecipitationSumMm !== null ? row.ecmwfPrecipitationSumMm.toFixed(1) : '—'}
+                            {row.ecmwfPrecipitationSumMm !== null
+                              ? row.ecmwfPrecipitationSumMm.toFixed(1)
+                              : '—'}
                           </td>
                           <td className="py-2 px-2 text-right text-slate-500">
-                            {row.historicalSeasonalMeanMm !== null ? row.historicalSeasonalMeanMm.toFixed(1) : '—'}
+                            {row.historicalSeasonalMeanMm !== null
+                              ? row.historicalSeasonalMeanMm.toFixed(1)
+                              : '—'}
                           </td>
                           <td className="py-2 px-2 text-right text-slate-700">
                             {row.anomalyMm !== null
@@ -829,8 +964,17 @@ export function RainfallForecastView({
             </ExpandableSection>
 
             <ExpandableSection
-              title="ሳይንሳዊ ዘዴ፣ የመረጃ ምንጮች እና የጥራት ፍተሻ"
-              summary="የNWP ጥራት፣ ታሪካዊ መነሻ እና የመረጃ ፍተሻ"
+              language={language}
+              title={bi(
+                language,
+                'Scientific Methodology, Data Sources & Quality Checks',
+                'ሳይንሳዊ ዘዴ፣ የመረጃ ምንጮች እና የጥራት ፍተሻ'
+              )}
+              summary={bi(
+                language,
+                'NWP quality status, historical baseline, and missing observation audit',
+                'የNWP ጥራት፣ ታሪካዊ መነሻ እና የመረጃ ፍተሻ'
+              )}
             >
               <div className="space-y-4 pt-2">
                 {data?.dataQuality && data.dataQuality.length > 0 && (
@@ -838,7 +982,7 @@ export function RainfallForecastView({
                     {data.dataQuality.map((qc) => (
                       <div key={qc.id} className="py-2 grid grid-cols-1 lg:grid-cols-12 gap-2">
                         <div className="lg:col-span-4 font-medium text-slate-900">
-                          {amProviderLabel(qc.source)}{' '}
+                          {txProviderLabel(language, qc.source)}{' '}
                           <span
                             className={
                               qc.qcStatus === 'pass'
@@ -848,15 +992,22 @@ export function RainfallForecastView({
                                   : 'text-red-700'
                             }
                           >
-                            ({qc.qcStatus === 'pass' ? 'አልፏል' : qc.qcStatus === 'warn' ? 'ማስጠንቀቂያ' : 'ያልተሟላ'})
+                            (
+                            {qc.qcStatus === 'pass'
+                              ? bi(language, 'Pass', 'አልፏል')
+                              : qc.qcStatus === 'warn'
+                                ? bi(language, 'Warn', 'ማስጠንቀቂያ')
+                                : bi(language, 'Incomplete', 'ያልተሟላ')}
+                            )
                           </span>
                         </div>
                         <div className="lg:col-span-3 font-mono text-[11px] text-slate-600">
                           {qc.spatialResolution}
                         </div>
                         <div className="lg:col-span-5 text-[11px] text-slate-600">
-                          የጎደለ: {qc.missingObservations}/{qc.totalObservations} ·{' '}
-                          {qc.qcNotes.map((n) => amDynamicSummary(n)).join(' ')}
+                          {bi(language, 'Missing:', 'የጎደለ:')} {qc.missingObservations}/
+                          {qc.totalObservations} ·{' '}
+                          {qc.qcNotes.map((n) => txDynamicSummary(language, n)).join(' ')}
                         </div>
                       </div>
                     ))}
@@ -864,13 +1015,38 @@ export function RainfallForecastView({
                 )}
 
                 <PredictionExplanationPanel
-                  whatPredicted="ዕለታዊ እና የሰዓት ዝናብ መጠን (ሚሜ)፣ የዝናብ እድል (%)፣ የ1–14 ቀን ልዩነት ከታሪካዊ መደበኛ ጋር እና ወርሃዊ ወቅታዊ አዝማሚያ።"
-                  supportingData={`${amProviderLabel(forecast.provider)}፤ Copernicus ERA5-Land ታሪካዊ አማካይ እና ${amProviderLabel(seasonal?.provider)}።`}
-                  scientificMethod="የቁጥር የአየር ሁኔታ ትንበያ (NWP) ከERA5-Land የወቅቱ ታሪካዊ አማካይ ጋር፤ ወቅታዊ ትንበያ የወርሃዊ ስብስብ (P10–P90) ዘዴን ይጠቀማል።"
-                  forecastPeriod={`1–14 ቀናት (ከ${forecast.todayDate}) + ${seasonal?.forecastWindowLabel ? amMonthLabel(seasonal.forecastWindowLabel) : 'ወቅታዊ አይገኝም'}`}
-                  uncertaintyNote="የእርግጠኛነት መጠን የSeamless እና ECMWF IFS ሞዴሎች ልዩነትን እና የቀናት መራቅን ያሳያል፤ ወቅታዊ ትንበያ የወር ድምርን ብቻ ይገልጻል።"
+                  language={language}
+                  whatPredicted={bi(
+                    language,
+                    'Daily and hourly rainfall totals (mm), probability of precipitation (%), 1–14 day anomalies against historical normal, and 3-month seasonal outlook.',
+                    'ዕለታዊ እና የሰዓት ዝናብ መጠን (ሚሜ)፣ የዝናብ እድል (%)፣ የ1–14 ቀን ልዩነት ከታሪካዊ መደበኛ ጋር እና ወርሃዊ ወቅታዊ አዝማሚያ።'
+                  )}
+                  supportingData={
+                    language === 'am'
+                      ? `${txProviderLabel('am', forecast.provider)}፤ Copernicus ERA5-Land ታሪካዊ አማካይ እና ${txProviderLabel('am', seasonal?.provider)}።`
+                      : `${forecast.provider}, Copernicus ERA5-Land historical climatology, and ${seasonal?.provider ?? 'Open-Meteo Seasonal'}.`
+                  }
+                  scientificMethod={bi(
+                    language,
+                    'Numerical Weather Prediction (NWP) compared against ERA5-Land seasonal climatology; seasonal outlook uses multi-member monthly ensembles (P10–P90).',
+                    'የቁጥር የአየር ሁኔታ ትንበያ (NWP) ከERA5-Land የወቅቱ ታሪካዊ አማካይ ጋር፤ ወቅታዊ ትንበያ የወርሃዊ ስብስብ (P10–P90) ዘዴን ይጠቀማል።'
+                  )}
+                  forecastPeriod={
+                    language === 'am'
+                      ? `1–14 ቀናት (ከ${forecast.todayDate}) + ${seasonal?.forecastWindowLabel ? txMonthLabel('am', seasonal.forecastWindowLabel) : 'ወቅታዊ አይገኝም'}`
+                      : `Days 1–14 (from ${forecast.todayDate}) + ${seasonal?.forecastWindowLabel ?? 'Seasonal unavailable'}`
+                  }
+                  uncertaintyNote={bi(
+                    language,
+                    'Uncertainty reflects the spread between Open-Meteo Seamless and ECMWF IFS runs plus forecast lead time; seasonal outlooks reflect monthly aggregates only.',
+                    'የእርግጠኛነት መጠን የSeamless እና ECMWF IFS ሞዴሎች ልዩነትን እና የቀናት መራቅን ያሳያል፤ ወቅታዊ ትንበያ የወር ድምርን ብቻ ይገልጻል።'
+                  )}
                   lastUpdated={`${forecast.retrievedAt.slice(0, 19).replace('T', ' ')} UTC`}
-                  independentPerformance="የNWP ትክክለኛነት እና የታሪክ ወራት MAE/RMSE ውጤቶች በ«ማረጋገጫ» ገጽ ውስጥ ቀርበዋል።"
+                  independentPerformance={bi(
+                    language,
+                    'NWP verification scores and out-of-sample monthly MAE/RMSE benchmarks are published on the Validation tab.',
+                    'የNWP ትክክለኛነት እና የታሪክ ወራት MAE/RMSE ውጤቶች በ«ማረጋገጫ» ገጽ ውስጥ ቀርበዋል።'
+                  )}
                 />
               </div>
             </ExpandableSection>

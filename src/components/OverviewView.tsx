@@ -4,24 +4,28 @@ import 'leaflet/dist/leaflet.css';
 import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
 import { ArrowRight, LogIn, LogOut, MapPin, Plus, Trash2 } from 'lucide-react';
 import { auth, googleAuthProvider } from '../lib/firebase';
-import type { LanguageCode } from '../lib/agronomy';
 import {
-  amAgroZone,
-  amCropOrSoil,
-  amDroughtStatus,
-  amDynamicSummary,
-  amLayerStopLabel,
-  amLayerTitle,
-  amMonthLabel,
-  amPlaceName,
-} from '../lib/amharicText';
+  bi,
+  formatCoordsLabel,
+  txAgroZone,
+  txCropOrSoil,
+  txDroughtStatus,
+  txDynamicSummary,
+  txLayerStopLabel,
+  txLayerTitle,
+  txMonthLabel,
+  txPlaceName,
+  type SiteLanguage,
+} from '../lib/bilingualText';
 import type {
   NasaPowerSummary,
   SoilGridsSummary,
   SpatialLayerMetadata,
 } from '../lib/climateProviders';
 import type {
+  AridityAssessment,
   MultiTypeDroughtAssessment,
+  RecentWaterBalanceWindow,
   SoilMoistureAnomalyResult,
   SpiIndicatorResult,
 } from '../lib/droughtMath';
@@ -91,12 +95,14 @@ interface OverviewPayload {
   assessment: MultiTypeDroughtAssessment | null;
   spi3: SpiIndicatorResult | null;
   soilRoot: SoilMoistureAnomalyResult | null;
+  aridity?: AridityAssessment | null;
+  recentWaterBalance?: RecentWaterBalanceWindow | null;
   droughtError: string | null;
   inspect: InspectSummary | null;
 }
 
 interface OverviewViewProps {
-  language: LanguageCode;
+  language: SiteLanguage;
   location: SharedLocationState;
   onChangeLocation: (next: SharedLocationState) => void;
   boundaries: SpatialBoundaryOption[];
@@ -188,6 +194,7 @@ function droughtConditionTone(status?: string): {
 }
 
 export function OverviewView({
+  language,
   location,
   onChangeLocation,
   boundaries,
@@ -195,6 +202,8 @@ export function OverviewView({
 }: OverviewViewProps) {
   const onChangeLocationRef = useRef(onChangeLocation);
   onChangeLocationRef.current = onChangeLocation;
+  const languageRef = useRef(language);
+  languageRef.current = language;
 
   const mapContainerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<L.Map | null>(null);
@@ -219,9 +228,9 @@ export function OverviewView({
   const [authError, setAuthError] = useState<string | null>(null);
   const [showAddFarm, setShowAddFarm] = useState<boolean>(false);
   const [farmName, setFarmName] = useState('');
-  const [farmCrop, setFarmCrop] = useState('ጤፍ (ቁንጮ)');
+  const [farmCrop, setFarmCrop] = useState('Teff (Quncho)');
   const [farmHectares, setFarmHectares] = useState(1.5);
-  const [farmSoil, setFarmSoil] = useState('ዋልካ (ጥቁር አፈር)');
+  const [farmSoil, setFarmSoil] = useState('Vertisol (Walka Clay)');
   const [savingFarm, setSavingFarm] = useState(false);
   const [farmFormMsg, setFarmFormMsg] = useState<string | null>(null);
 
@@ -298,15 +307,17 @@ export function OverviewView({
               forecast = rJson.forecast;
               verifiedLoc = rJson.location ?? verifiedLoc;
             } else {
-              forecastError = rJson.error ?? `የዝናብ ትንበያ አይገኝም (HTTP ${rainRes.value.status})`;
+              forecastError = rJson.error ?? `Rainfall forecast unavailable (HTTP ${rainRes.value.status})`;
             }
           } else {
-            forecastError = 'የዝናብ ትንበያ አገልግሎት አልተገኘም።';
+            forecastError = 'Rainfall forecast service unavailable.';
           }
 
           let assessment: MultiTypeDroughtAssessment | null = null;
           let spi3: SpiIndicatorResult | null = null;
           let soilRoot: SoilMoistureAnomalyResult | null = null;
+          let aridity: AridityAssessment | null = null;
+          let recentWaterBalance: RecentWaterBalanceWindow | null = null;
           let droughtError: string | null = null;
 
           if (droughtRes.status === 'fulfilled') {
@@ -318,12 +329,14 @@ export function OverviewView({
                   (s) => s.timescaleMonths === 3
                 ) ?? null;
               soilRoot = dJson.indicators?.soilMoisture?.rootZone ?? null;
+              aridity = dJson.indicators?.aridity ?? null;
+              recentWaterBalance = dJson.indicators?.recentWaterBalance ?? null;
               verifiedLoc = dJson.location ?? verifiedLoc;
             } else {
-              droughtError = dJson.error ?? `የድርቅ መረጃ ለጊዜው አይገኝም (HTTP ${droughtRes.value.status})`;
+              droughtError = dJson.error ?? `Drought monitor unavailable (HTTP ${droughtRes.value.status})`;
             }
           } else {
-            droughtError = 'የድርቅ ክትትል አገልግሎት አልተገኘም።';
+            droughtError = 'Drought monitoring service unavailable.';
           }
 
           const inspect =
@@ -338,6 +351,8 @@ export function OverviewView({
             assessment,
             spi3,
             soilRoot,
+            aridity,
+            recentWaterBalance,
             droughtError,
             inspect,
           };
@@ -427,7 +442,7 @@ export function OverviewView({
         regionCode: '',
         zoneCode: '',
         woredaCode: '',
-        label: `${lat.toFixed(4)}°ሰ, ${lon.toFixed(4)}°ም`,
+        label: formatCoordsLabel(languageRef.current, lat, lon, 4),
       });
     });
 
@@ -467,6 +482,7 @@ export function OverviewView({
     if (!group) return;
     group.clearLayers();
 
+    const elevUnit = bi(language, 'm', 'ሜ');
     const regions = fullBoundaries.filter((b) => b.level === 'region');
     for (const boundary of regions) {
       try {
@@ -480,8 +496,9 @@ export function OverviewView({
             fillOpacity: isSelected ? 0.34 : 0.18,
           },
         });
+        const rName = txPlaceName(language, boundary.name, boundaries);
         layer.bindTooltip(
-          `<strong>${boundary.localNameAm || amPlaceName(boundary.name, boundaries)}</strong> · ${amAgroZone(boundary.agroZone)}`,
+          `<strong>${rName}</strong> · ${txAgroZone(language, boundary.agroZone)}`,
           { sticky: true }
         );
         layer.on('click', (e: L.LeafletMouseEvent) => {
@@ -494,7 +511,7 @@ export function OverviewView({
             regionCode: boundary.code,
             zoneCode: '',
             woredaCode: '',
-            label: boundary.localNameAm || amPlaceName(boundary.name, boundaries),
+            label: boundary.name,
           });
         });
         layer.addTo(group);
@@ -513,9 +530,10 @@ export function OverviewView({
         fillColor: isSelected ? '#15803d' : '#334155',
         fillOpacity: 0.9,
       });
-      marker.bindTooltip(`${town.localNameAm || amPlaceName(town.name, boundaries)} (${town.elevationM}ሜ)`, {
-        direction: 'top',
-      });
+      marker.bindTooltip(
+        `${txPlaceName(language, town.name, boundaries)} (${town.elevationM}${elevUnit})`,
+        { direction: 'top' }
+      );
       marker.on('click', (e: L.LeafletMouseEvent) => {
         L.DomEvent.stopPropagation(e);
         onChangeLocationRef.current({
@@ -524,17 +542,18 @@ export function OverviewView({
           regionCode: town.parentCode ?? '',
           zoneCode: '',
           woredaCode: town.code,
-          label: `${town.localNameAm || amPlaceName(town.name, boundaries)}፣ ${amPlaceName(town.regionName, boundaries)}`,
+          label: `${town.name}, ${town.regionName}`,
         });
       });
       marker.addTo(group);
     }
-  }, [fullBoundaries, activeLayer, location.regionCode, location.woredaCode, boundaries]);
+  }, [fullBoundaries, activeLayer, location.regionCode, location.woredaCode, boundaries, language]);
 
   useEffect(() => {
     const group = farmGroupRef.current;
     if (!group) return;
     group.clearLayers();
+    const haUnit = bi(language, 'ha', 'ሄክታር');
     for (const farm of farms) {
       const marker = L.circleMarker([farm.lat, farm.lon], {
         radius: farm.is_demonstration ? 5.5 : 7,
@@ -544,11 +563,11 @@ export function OverviewView({
         fillOpacity: 0.95,
       });
       marker.bindPopup(
-        `<strong>${amPlaceName(farm.name, boundaries)}</strong><br/>${amCropOrSoil(farm.crop)} · ${farm.hectares} ሄክታር`
+        `<strong>${txPlaceName(language, farm.name, boundaries)}</strong><br/>${txCropOrSoil(language, farm.crop)} · ${farm.hectares} ${haUnit}`
       );
       marker.addTo(group);
     }
-  }, [farms, boundaries]);
+  }, [farms, boundaries, language]);
 
   useEffect(() => {
     const map = mapRef.current;
@@ -571,7 +590,11 @@ export function OverviewView({
     try {
       await signInWithPopup(auth, googleAuthProvider);
     } catch (err) {
-      setAuthError(err instanceof Error ? err.message : 'በGoogle መግባት አልተሳካም');
+      setAuthError(
+        err instanceof Error
+          ? err.message
+          : bi(language, 'Google sign-in failed', 'በGoogle መግባት አልተሳካም')
+      );
     }
   }
 
@@ -595,13 +618,17 @@ export function OverviewView({
         }),
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'ማሳውን ማስቀመጥ አልተሳካም');
+      if (!res.ok) throw new Error(data.error || bi(language, 'Failed to save farm plot', 'ማሳውን ማስቀመጥ አልተሳካም'));
       setFarms(data.farms ?? []);
       setFarmName('');
       setShowAddFarm(false);
-      setFarmFormMsg('ማሳው በPostGIS ተቀምጧል።');
+      setFarmFormMsg(bi(language, 'Plot saved to PostGIS.', 'ማሳው በPostGIS ተቀምጧል።'));
     } catch (err) {
-      setFarmFormMsg(err instanceof Error ? err.message : 'ማሳውን ማስቀመጥ አልተሳካም');
+      setFarmFormMsg(
+        err instanceof Error
+          ? err.message
+          : bi(language, 'Failed to save farm plot', 'ማሳውን ማስቀመጥ አልተሳካም')
+      );
     } finally {
       setSavingFarm(false);
     }
@@ -636,34 +663,47 @@ export function OverviewView({
 
   const currentTempC = forecast?.hourlyForecast120h?.[0]?.temperature2mC ?? null;
 
-  const droughtStatusLabel = assessment?.meteorological.status ?? (spi3?.droughtCategory ?? spi3?.classification);
+  const headlineAssessment = assessment?.overall ?? assessment?.meteorological;
+  const droughtStatusLabel = headlineAssessment?.status ?? (spi3?.droughtCategory ?? spi3?.classification);
   const droughtTone = droughtConditionTone(
     overview?.droughtError ? 'Unavailable' : droughtStatusLabel
   );
   const activeLegendMeta = layersMeta.find((l) => l.id === activeLayer) ?? null;
-  const activeLegendAm = activeLegendMeta
-    ? amLayerTitle(activeLegendMeta.id, activeLegendMeta.name, activeLegendMeta.unit)
+  const activeLegendText = activeLegendMeta
+    ? txLayerTitle(language, activeLegendMeta.id, activeLegendMeta.name, activeLegendMeta.unit)
     : null;
+
+  const unavailText = bi(language, 'Unavailable', 'አይገኝም');
+  const mmUnit = bi(language, 'mm', 'ሚሜ');
+  const soilVolUnit = bi(language, 'm³/m³', 'ሚ³/ሜ³');
+  const haUnit = bi(language, 'ha', 'ሄክታር');
 
   return (
     <div className="space-y-6">
       {/* Page Header */}
       <div className="flex flex-wrap items-baseline justify-between gap-2">
         <div>
-          <h1 className="text-xl font-semibold text-slate-900">የአየር ንብረት አጠቃላይ እይታ</h1>
+          <h1 className="text-xl font-semibold text-slate-900">
+            {bi(language, 'Climate Overview', 'የአየር ንብረት አጠቃላይ እይታ')}
+          </h1>
           <p className="text-xs text-slate-500 mt-0.5">
-            ለተመረጠው የኢትዮጵያ አካባቢ የአሁኑ ሁኔታ፣ የሚጠበቅ ዝናብ እና የድርቅ ስጋት።
+            {bi(
+              language,
+              'Current conditions, expected rainfall, and drought risk for the selected Ethiopian location.',
+              'ለተመረጠው የኢትዮጵያ አካባቢ የአሁኑ ሁኔታ፣ የሚጠበቅ ዝናብ እና የድርቅ ስጋት።'
+            )}
           </p>
         </div>
         {forecast && (
           <span className="text-xs font-mono text-slate-500 tabular-nums">
-            ተሻሽሏል {forecast.retrievedAt.slice(0, 16).replace('T', ' ')} UTC
+            {bi(language, 'Updated', 'ተሻሽሏል')} {forecast.retrievedAt.slice(0, 16).replace('T', ' ')} UTC
           </span>
         )}
       </div>
 
       {/* Compact Location Selector */}
       <CompactLocationBar
+        language={language}
         location={location}
         onChangeLocation={onChangeLocation}
         verifiedLocation={overview?.location ?? null}
@@ -677,10 +717,14 @@ export function OverviewView({
         {/* Dominant Visual Anchor: Geographic Map */}
         <div className="lg:col-span-7 border border-slate-200 rounded-md bg-white overflow-hidden flex flex-col">
           <div className="px-3.5 py-2.5 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2">
-            <div className="inline-flex items-center gap-1" role="group" aria-label="የካርታ ንብርብር">
+            <div
+              className="inline-flex items-center gap-1"
+              role="group"
+              aria-label={bi(language, 'Map layers', 'የካርታ ንብርብር')}
+            >
               {([
-                { id: 'rainfall', label: 'ዝናብ' },
-                { id: 'droughtRisk', label: 'የድርቅ ስጋት' },
+                { id: 'rainfall', label: bi(language, 'Rainfall', 'ዝናብ') },
+                { id: 'droughtRisk', label: bi(language, 'Drought Risk', 'የድርቅ ስጋት') },
                 { id: 'vegetation', label: 'NDVI' },
               ] as const).map((item) => (
                 <button
@@ -698,7 +742,11 @@ export function OverviewView({
               ))}
             </div>
 
-            <div className="inline-flex items-center gap-1" role="group" aria-label="መሠረታዊ ካርታ">
+            <div
+              className="inline-flex items-center gap-1"
+              role="group"
+              aria-label={bi(language, 'Base map', 'መሠረታዊ ካርታ')}
+            >
               <button
                 type="button"
                 onClick={() => setBaseMap('osm')}
@@ -708,7 +756,7 @@ export function OverviewView({
                     : 'text-slate-600 hover:bg-slate-100'
                 }`}
               >
-                ካርታ
+                {bi(language, 'Map', 'ካርታ')}
               </button>
               <button
                 type="button"
@@ -719,7 +767,7 @@ export function OverviewView({
                     : 'text-slate-600 hover:bg-slate-100'
                 }`}
               >
-                ሳተላይት
+                {bi(language, 'Satellite', 'ሳተላይት')}
               </button>
             </div>
           </div>
@@ -731,9 +779,15 @@ export function OverviewView({
           />
 
           <div className="px-3.5 py-2 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
-            <span>ዝናብ እና የድርቅ ስጋትን ለማየት በካርታው ላይ በፈለጉት ቦታ ይጫኑ</span>
+            <span>
+              {bi(
+                language,
+                'Click anywhere on the map to inspect rainfall and drought risk',
+                'ዝናብ እና የድርቅ ስጋትን ለማየት በካርታው ላይ በፈለጉት ቦታ ይጫኑ'
+              )}
+            </span>
             <span className="font-mono tabular-nums">
-              {location.lat.toFixed(4)}°ሰ, {location.lon.toFixed(4)}°ም
+              {formatCoordsLabel(language, location.lat, location.lon, 4)}
             </span>
           </div>
         </div>
@@ -743,13 +797,15 @@ export function OverviewView({
           {/* 1. WHAT IS EXPECTED? */}
           <div className="border border-emerald-200 bg-white rounded-md p-5 space-y-2">
             <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-medium text-emerald-900">ዛሬ የሚጠበቀው</span>
+              <span className="text-xs font-medium text-emerald-900">
+                {bi(language, 'What Is Expected Today', 'ዛሬ የሚጠበቀው')}
+              </span>
               <button
                 type="button"
                 onClick={() => onNavigateTab('rainfall')}
                 className="inline-flex items-center gap-1 text-xs font-medium text-emerald-800 hover:text-emerald-950"
               >
-                ትንበያ <ArrowRight className="w-3.5 h-3.5" />
+                {bi(language, 'Forecast', 'ትንበያ')} <ArrowRight className="w-3.5 h-3.5" />
               </button>
             </div>
 
@@ -761,58 +817,65 @@ export function OverviewView({
                   <span className="text-3xl font-semibold text-slate-900">
                     {forecast.todayExpectedRainfallMm !== null
                       ? forecast.todayExpectedRainfallMm.toFixed(1)
-                      : 'አይገኝም'}
+                      : unavailText}
                   </span>
-                  <span className="text-xs text-slate-500">ሚሜ ዛሬ</span>
+                  <span className="text-xs text-slate-500">{bi(language, 'mm today', 'ሚሜ ዛሬ')}</span>
                   <span className="ml-auto text-sm font-medium text-emerald-800">
-                    {forecast.todayProbabilityPct !== null ? `${forecast.todayProbabilityPct}% እድል` : ''}
+                    {forecast.todayProbabilityPct !== null
+                      ? `${forecast.todayProbabilityPct}% ${bi(language, 'chance', 'እድል')}`
+                      : ''}
                   </span>
                 </div>
                 <p className="text-xs text-slate-600 font-mono tabular-nums">
-                  የ5 ቀን የሚጠበቅ ድምር:{' '}
+                  {bi(language, '5-day expected total:', 'የ5 ቀን የሚጠበቅ ድምር:')}{' '}
                   <strong className="text-slate-900">
                     {forecast.fiveDayExpectedTotalMm !== null
-                      ? `${forecast.fiveDayExpectedTotalMm.toFixed(1)} ሚሜ`
-                      : 'አይገኝም'}
+                      ? `${forecast.fiveDayExpectedTotalMm.toFixed(1)} ${mmUnit}`
+                      : unavailText}
                   </strong>
                 </p>
               </>
             ) : (
-              <p className="text-xs text-red-700">{overview?.forecastError ?? 'ትንበያ ለጊዜው አይገኝም።'}</p>
+              <p className="text-xs text-red-700">
+                {txDynamicSummary(language, overview?.forecastError) ||
+                  bi(language, 'Forecast temporarily unavailable.', 'ትንበያ ለጊዜው አይገኝም።')}
+              </p>
             )}
           </div>
 
           {/* 2. IS THERE A DROUGHT CONCERN? */}
           <div className={`border rounded-md p-5 space-y-2 ${droughtTone.borderClass} ${droughtTone.bgClass}`}>
             <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-medium text-slate-700">የድርቅ ስጋት አለ?</span>
+              <span className="text-xs font-medium text-slate-700">
+                {bi(language, 'Is There a Drought Concern?', 'የድርቅ ስጋት አለ?')}
+              </span>
               <button
                 type="button"
                 onClick={() => onNavigateTab('drought')}
                 className="inline-flex items-center gap-1 text-xs font-medium text-emerald-800 hover:text-emerald-950"
               >
-                የድርቅ እይታ <ArrowRight className="w-3.5 h-3.5" />
+                {bi(language, 'Drought View', 'የድርቅ እይታ')} <ArrowRight className="w-3.5 h-3.5" />
               </button>
             </div>
 
             {loading && !assessment ? (
               <div className="h-12 bg-white/70 rounded animate-pulse" />
             ) : overview?.droughtError ? (
-              <p className="text-xs text-amber-800">{amDynamicSummary(overview.droughtError)}</p>
+              <p className="text-xs text-amber-800">{txDynamicSummary(language, overview.droughtError)}</p>
             ) : (
               <>
                 <div className="flex items-baseline justify-between gap-3">
                   <span className={`text-xl font-semibold ${droughtTone.textClass}`}>
-                    {amDroughtStatus(droughtStatusLabel)}
+                    {txDroughtStatus(language, droughtStatusLabel)}
                   </span>
                   <span className="text-xs font-mono tabular-nums text-slate-700">
-                    SPI-3: {spi3?.available && spi3.value !== null ? spi3.value.toFixed(2) : 'አይገኝም'}
+                    SPI-3: {spi3?.available && spi3.value !== null ? spi3.value.toFixed(2) : unavailText}
                   </span>
                 </div>
                 <p className="text-xs text-slate-600 leading-relaxed">
-                  {assessment?.meteorological.summary
-                    ? amDynamicSummary(assessment.meteorological.summary)
-                    : 'ታሪካዊ የዝናብ መነሻ ፍተሻ ተጠናቋል።'}
+                  {headlineAssessment?.summary
+                    ? txDynamicSummary(language, headlineAssessment.summary)
+                    : bi(language, 'Historical precipitation baseline evaluated.', 'ታሪካዊ የዝናብ መነሻ ፍተሻ ተጠናቋል።')}
                 </p>
               </>
             )}
@@ -820,29 +883,35 @@ export function OverviewView({
 
           {/* 3. WHAT IS HAPPENING NOW? */}
           <div className="border border-slate-200 bg-white rounded-md p-5 space-y-3">
-            <span className="block text-xs font-medium text-slate-700">አሁን ምን እየሆነ ነው</span>
+            <span className="block text-xs font-medium text-slate-700">
+              {bi(language, 'What Is Happening Now', 'አሁን ምን እየሆነ ነው')}
+            </span>
             <div className="grid grid-cols-2 gap-4 pt-1 border-t border-slate-100">
               <div>
-                <div className="text-[11px] text-slate-500">ያለፈው የ7 ቀን ዝናብ</div>
+                <div className="text-[11px] text-slate-500">
+                  {bi(language, 'Past 7-day rainfall', 'ያለፈው የ7 ቀን ዝናብ')}
+                </div>
                 <div className="text-lg font-semibold font-mono tabular-nums text-slate-900 mt-0.5">
-                  {recent7dMm !== null ? `${recent7dMm} ሚሜ` : 'አይገኝም'}
+                  {recent7dMm !== null ? `${recent7dMm} ${mmUnit}` : unavailText}
                 </div>
                 {currentTempC !== null && (
                   <div className="text-[11px] font-mono text-slate-500 tabular-nums">
-                    ሙቀት: {currentTempC}°C
+                    {bi(language, 'Temp:', 'ሙቀት:')} {currentTempC}°C
                   </div>
                 )}
               </div>
 
               <div>
-                <div className="text-[11px] text-slate-500">የሥር-ዞን የአፈር እርጥበት</div>
+                <div className="text-[11px] text-slate-500">
+                  {bi(language, 'Root-zone soil moisture', 'የሥር-ዞን የአፈር እርጥበት')}
+                </div>
                 <div className="text-lg font-semibold font-mono tabular-nums text-slate-900 mt-0.5">
                   {soilRoot?.available && soilRoot.currentMeanM3M3 !== null
-                    ? `${soilRoot.currentMeanM3M3} ሚ³/ሜ³`
-                    : 'አይገኝም'}
+                    ? `${soilRoot.currentMeanM3M3} ${soilVolUnit}`
+                    : unavailText}
                 </div>
                 {soilRoot?.available && (
-                  <div className="text-[11px] text-slate-600">{amDroughtStatus(soilRoot.status)}</div>
+                  <div className="text-[11px] text-slate-600">{txDroughtStatus(language, soilRoot.status)}</div>
                 )}
               </div>
             </div>
@@ -853,19 +922,24 @@ export function OverviewView({
       {/* Expandable Secondary Sections */}
       <div className="border border-slate-200 rounded-md overflow-hidden">
         <ExpandableSection
-          title="የካርታ ንብርብሮች፣ መግለጫ እና የተቀመጡ ማሳዎች"
-          summary={`${farms.length} የማሳ ቦታዎች · የካርታ ንብርብር መቆጣጠሪያ`}
+          language={language}
+          title={bi(language, 'Map Layers, Legend & Saved Plots', 'የካርታ ንብርብሮች፣ መግለጫ እና የተቀመጡ ማሳዎች')}
+          summary={bi(
+            language,
+            `${farms.length} farm plots · Map layer selector`,
+            `${farms.length} የማሳ ቦታዎች · የካርታ ንብርብር መቆጣጠሪያ`
+          )}
         >
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 pt-2">
             {/* Layer Switcher & Legend */}
             <div className="space-y-3">
               <div className="flex flex-wrap gap-1.5">
                 {([
-                  { id: 'rainfall', label: 'ዝናብ' },
-                  { id: 'droughtRisk', label: 'የድርቅ ስጋት' },
-                  { id: 'soil', label: 'አፈር' },
+                  { id: 'rainfall', label: bi(language, 'Rainfall', 'ዝናብ') },
+                  { id: 'droughtRisk', label: bi(language, 'Drought Risk', 'የድርቅ ስጋት') },
+                  { id: 'soil', label: bi(language, 'Soil', 'አፈር') },
                   { id: 'vegetation', label: 'NDVI' },
-                  { id: 'crops', label: 'የሰብል ቀጠናዎች' },
+                  { id: 'crops', label: bi(language, 'Crop Zones', 'የሰብል ቀጠናዎች') },
                 ] as const).map((l) => (
                   <button
                     key={l.id}
@@ -881,10 +955,10 @@ export function OverviewView({
                   </button>
                 ))}
               </div>
-              {activeLegendMeta && activeLegendAm && (
+              {activeLegendMeta && activeLegendText && (
                 <div className="space-y-1.5 text-xs">
                   <div className="font-medium text-slate-800">
-                    {activeLegendAm.name} ({activeLegendAm.unit})
+                    {activeLegendText.name} ({activeLegendText.unit})
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
                     {activeLegendMeta.legend.map((stop) => (
@@ -893,7 +967,9 @@ export function OverviewView({
                           className="w-3 h-3 rounded-xs shrink-0 border border-slate-300"
                           style={{ backgroundColor: stop.color }}
                         />
-                        <span className="text-slate-700 truncate">{amLayerStopLabel(stop.label)}</span>
+                        <span className="text-slate-700 truncate">
+                          {txLayerStopLabel(language, stop.label)}
+                        </span>
                         <span className="text-slate-500 font-mono text-[11px] ml-auto">{stop.range}</span>
                       </div>
                     ))}
@@ -906,7 +982,7 @@ export function OverviewView({
             <div className="space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-xs font-medium text-slate-900">
-                  የተቀመጡ የማሳ ቦታዎች ({farms.length})
+                  {bi(language, `Saved Farm Plots (${farms.length})`, `የተቀመጡ የማሳ ቦታዎች (${farms.length})`)}
                 </span>
                 <div className="flex items-center gap-2">
                   {user ? (
@@ -916,7 +992,7 @@ export function OverviewView({
                       className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-slate-200 text-xs text-slate-700 hover:bg-slate-50"
                     >
                       <LogOut className="w-3.5 h-3.5" />
-                      ውጣ
+                      {bi(language, 'Sign Out', 'ውጣ')}
                     </button>
                   ) : (
                     <button
@@ -925,7 +1001,7 @@ export function OverviewView({
                       className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-slate-200 text-xs text-slate-700 hover:bg-slate-50"
                     >
                       <LogIn className="w-3.5 h-3.5" />
-                      ግባ
+                      {bi(language, 'Sign In', 'ግባ')}
                     </button>
                   )}
                   <button
@@ -934,7 +1010,7 @@ export function OverviewView({
                     className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-emerald-800 text-white text-xs font-medium hover:bg-emerald-900"
                   >
                     <Plus className="w-3.5 h-3.5" />
-                    ማሳ ጨምር
+                    {bi(language, 'Add Plot', 'ማሳ ጨምር')}
                   </button>
                 </div>
               </div>
@@ -948,7 +1024,7 @@ export function OverviewView({
                     <input
                       type="text"
                       required
-                      placeholder="የማሳ ስም"
+                      placeholder={bi(language, 'Plot name', 'የማሳ ስም')}
                       value={farmName}
                       onChange={(e) => setFarmName(e.target.value)}
                       className="rounded border border-slate-200 px-2.5 py-1.5 text-slate-900"
@@ -984,7 +1060,11 @@ export function OverviewView({
                       className="inline-flex items-center gap-1 px-3 py-1.5 rounded bg-emerald-800 text-white font-medium disabled:opacity-50"
                     >
                       <MapPin className="w-3.5 h-3.5" />
-                      {user ? (savingFarm ? 'በማስቀመጥ ላይ...' : 'ቦታውን አስቀምጥ') : 'በቅድሚያ ይግቡ'}
+                      {user
+                        ? savingFarm
+                          ? bi(language, 'Saving...', 'በማስቀመጥ ላይ...')
+                          : bi(language, 'Save Pin', 'ቦታውን አስቀምጥ')
+                        : bi(language, 'Sign in first', 'በቅድሚያ ይግቡ')}
                     </button>
                   </div>
                 </form>
@@ -1003,21 +1083,23 @@ export function OverviewView({
                           regionCode: '',
                           zoneCode: '',
                           woredaCode: '',
-                          label: amPlaceName(farm.name, boundaries),
+                          label: farm.name,
                         });
                       }}
                       className="text-left hover:text-emerald-800 truncate"
                     >
-                      <span className="font-medium text-slate-900">{amPlaceName(farm.name, boundaries)}</span>{' '}
+                      <span className="font-medium text-slate-900">
+                        {txPlaceName(language, farm.name, boundaries)}
+                      </span>{' '}
                       <span className="text-slate-500">
-                        · {amCropOrSoil(farm.crop)} ({farm.hectares} ሄክታር)
+                        · {txCropOrSoil(language, farm.crop)} ({farm.hectares} {haUnit})
                       </span>
                     </button>
                     {!farm.is_demonstration && user && farm.owner_uid === user.uid && (
                       <button
                         type="button"
                         onClick={() => handleDeleteFarm(farm.id)}
-                        aria-label={`${farm.name} ሰርዝ`}
+                        aria-label={bi(language, `Delete ${farm.name}`, `${farm.name} ሰርዝ`)}
                         className="text-slate-400 hover:text-red-700"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
@@ -1031,60 +1113,78 @@ export function OverviewView({
         </ExpandableSection>
 
         <ExpandableSection
-          title="ዝርዝር የአፈር፣ የአየር ንብረት እና የመረጃ ምንጮች"
-          summary="ISRIC SoilGrids፣ NASA POWER፣ Open-Meteo እና የድንበር ማብራሪያ"
+          language={language}
+          title={bi(language, 'Detailed Soil, Climate & Data Sources', 'ዝርዝር የአፈር፣ የአየር ንብረት እና የመረጃ ምንጮች')}
+          summary={bi(
+            language,
+            'ISRIC SoilGrids, NASA POWER, Open-Meteo & boundary notes',
+            'ISRIC SoilGrids፣ NASA POWER፣ Open-Meteo እና የድንበር ማብራሪያ'
+          )}
         >
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4 pt-2 text-xs">
             <div className="space-y-1">
-              <div className="font-medium text-slate-900">ISRIC SoilGrids (0–5 ሴሜ)</div>
+              <div className="font-medium text-slate-900">
+                {bi(language, 'ISRIC SoilGrids (0–5 cm)', 'ISRIC SoilGrids (0–5 ሴሜ)')}
+              </div>
               {inspectProviders?.soilGrids.available ? (
                 <div className="font-mono tabular-nums text-slate-600 space-y-0.5">
-                  <div>pH: {inspectProviders.soilGrids.phWater ?? 'አይገኝም'}</div>
+                  <div>pH: {inspectProviders.soilGrids.phWater ?? unavailText}</div>
                   <div>
-                    ሸክላ {inspectProviders.soilGrids.clayPct ?? 'አይገኝም'}% · አሸዋ{' '}
-                    {inspectProviders.soilGrids.sandPct ?? 'አይገኝም'}%
+                    {bi(language, 'Clay', 'ሸክላ')} {inspectProviders.soilGrids.clayPct ?? unavailText}% ·{' '}
+                    {bi(language, 'Sand', 'አሸዋ')} {inspectProviders.soilGrids.sandPct ?? unavailText}%
                   </div>
-                  <div>SOC: {inspectProviders.soilGrids.socGPerKg ?? 'አይገኝም'} ግ/ኪግ</div>
+                  <div>
+                    SOC: {inspectProviders.soilGrids.socGPerKg ?? unavailText} {bi(language, 'g/kg', 'ግ/ኪግ')}
+                  </div>
                 </div>
               ) : (
                 <p className="text-slate-500">
                   {inspectProviders?.soilGrids.error
-                    ? amDynamicSummary(inspectProviders.soilGrids.error)
-                    : 'የአፈር መረጃ ለጊዜው አይገኝም።'}
+                    ? txDynamicSummary(language, inspectProviders.soilGrids.error)
+                    : bi(language, 'Soil data temporarily unavailable.', 'የአፈር መረጃ ለጊዜው አይገኝም።')}
                 </p>
               )}
             </div>
 
             <div className="space-y-1">
-              <div className="font-medium text-slate-900">NASA POWER የ30 ቀን መረጃ</div>
+              <div className="font-medium text-slate-900">
+                {bi(language, 'NASA POWER 30-Day Summary', 'NASA POWER የ30 ቀን መረጃ')}
+              </div>
               {inspectProviders?.nasaPower.available ? (
                 <div className="font-mono tabular-nums text-slate-600 space-y-0.5">
                   <div>
-                    ሙቀት: {inspectProviders.nasaPower.meanTempC}°C · ዝናብ:{' '}
-                    {inspectProviders.nasaPower.totalPrecipMm} ሚሜ
+                    {bi(language, 'Temp:', 'ሙቀት:')} {inspectProviders.nasaPower.meanTempC}°C ·{' '}
+                    {bi(language, 'Rain:', 'ዝናብ:')} {inspectProviders.nasaPower.totalPrecipMm} {mmUnit}
                   </div>
-                  <div>እርጥበት: {inspectProviders.nasaPower.meanHumidityPct}%</div>
+                  <div>
+                    {bi(language, 'Humidity:', 'እርጥበት:')} {inspectProviders.nasaPower.meanHumidityPct}%
+                  </div>
                   <div className="text-[11px] text-slate-500">
-                    {amMonthLabel(inspectProviders.nasaPower.dataDateRange)}
+                    {txMonthLabel(language, inspectProviders.nasaPower.dataDateRange)}
                   </div>
                 </div>
               ) : (
-                <p className="text-slate-500">የNASA POWER ዕለታዊ መረጃ አይገኝም።</p>
+                <p className="text-slate-500">
+                  {bi(language, 'NASA POWER daily feed unavailable.', 'የNASA POWER ዕለታዊ መረጃ አይገኝም።')}
+                </p>
               )}
             </div>
 
             <div className="space-y-1">
-              <div className="font-medium text-slate-900">የአየር ንብረት ቀጠና እና ተቋማዊ ማስታወሻዎች</div>
+              <div className="font-medium text-slate-900">
+                {bi(language, 'Agro-Zone & Institutional Notes', 'የአየር ንብረት ቀጠና እና ተቋማዊ ማስታወሻዎች')}
+              </div>
               {overview?.inspect?.postgis?.nearestBoundary && (
                 <p className="text-slate-600">
-                  {amAgroZone(overview.inspect.postgis.nearestBoundary.agro_zone)} ·{' '}
-                  {overview.inspect.postgis.nearestBoundary.elevation_m}ሜ ·{' '}
-                  {amCropOrSoil(overview.inspect.postgis.nearestBoundary.primary_crops)}
+                  {txAgroZone(language, overview.inspect.postgis.nearestBoundary.agro_zone)} ·{' '}
+                  {overview.inspect.postgis.nearestBoundary.elevation_m}
+                  {bi(language, 'm', 'ሜ')} ·{' '}
+                  {txCropOrSoil(language, overview.inspect.postgis.nearestBoundary.primary_crops)}
                 </p>
               )}
               <p className="text-[11px] text-slate-500">
-                {amDynamicSummary(inspectProviders?.chirps.note)}{' '}
-                {amDynamicSummary(inspectProviders?.emi.note)}
+                {txDynamicSummary(language, inspectProviders?.chirps.note)}{' '}
+                {txDynamicSummary(language, inspectProviders?.emi.note)}
               </p>
             </div>
           </div>

@@ -1,10 +1,12 @@
 import { useState, type ReactNode } from 'react';
 import { ChevronDown, ChevronUp } from 'lucide-react';
+import { bi, type SiteLanguage } from '../lib/bilingualText';
 
 interface ExpandableSectionProps {
   title: string;
   summary?: string;
   defaultOpen?: boolean;
+  language?: SiteLanguage;
   children: ReactNode;
 }
 
@@ -12,6 +14,7 @@ export function ExpandableSection({
   title,
   summary,
   defaultOpen = false,
+  language = 'en',
   children,
 }: ExpandableSectionProps) {
   const [open, setOpen] = useState(defaultOpen);
@@ -29,7 +32,7 @@ export function ExpandableSection({
           {summary && <span className="text-xs text-slate-500 truncate">{summary}</span>}
         </div>
         <span className="inline-flex items-center gap-1 text-xs font-medium text-emerald-800 shrink-0 whitespace-nowrap">
-          {open ? 'ደብቅ' : 'ዝርዝር'}
+          {open ? bi(language, 'Hide', 'ደብቅ') : bi(language, 'Details', 'ዝርዝር')}
           {open ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
         </span>
       </button>

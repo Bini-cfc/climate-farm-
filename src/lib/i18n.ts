@@ -7,6 +7,7 @@ export interface LanguageOption {
 }
 
 export const LANGUAGES: LanguageOption[] = [
+  { code: 'en', nativeLabel: 'English', shortLabel: 'EN' },
   { code: 'am', nativeLabel: 'አማርኛ', shortLabel: 'አማ' },
 ];
 

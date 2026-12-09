@@ -5,7 +5,6 @@ import {
   ETHIOPIA_REGIONS,
   buildBaselineWeatherSeries,
   type DailyWeatherPoint,
-  type LanguageCode,
 } from './lib/agronomy';
 import {
   buildAppUrl,
@@ -13,10 +12,18 @@ import {
   type AppViewMode,
   type WorkspaceTab,
 } from './lib/appRoutes';
+import {
+  bi,
+  persistSiteLanguage,
+  resolveInitialSiteLanguage,
+  txPlaceName,
+  type SiteLanguage,
+} from './lib/bilingualText';
 import { auth, googleAuthProvider } from './lib/firebase';
 import { TRANSLATIONS } from './lib/i18n';
 import { DroughtView } from './components/DroughtView';
 import { LandingPage } from './components/LandingPage';
+import { LanguageSwitcher } from './components/LanguageSwitcher';
 import { OverviewView } from './components/OverviewView';
 import { RainfallForecastView } from './components/RainfallForecastView';
 import { ScientificValidationView } from './components/ScientificValidationView';
@@ -31,7 +38,7 @@ const DEFAULT_SHARED_LOCATION: SharedLocationState = {
   regionCode: 'ET-AMH',
   zoneCode: '',
   woredaCode: 'ET-TOWN-DM',
-  label: 'ደብረ ማርቆስ፣ አማራ ክልል',
+  label: 'Debre Markos, Amhara Region',
 };
 
 export default function App() {
@@ -42,7 +49,7 @@ export default function App() {
 
   const [viewMode, setViewMode] = useState<AppViewMode>(initialRoute.mode);
   const [activeTab, setActiveTab] = useState<WorkspaceTab>(initialRoute.tab);
-  const language: LanguageCode = 'am';
+  const [language, setLanguage] = useState<SiteLanguage>(() => resolveInitialSiteLanguage());
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
 
   const [user, setUser] = useState<User | null>(null);
@@ -54,11 +61,15 @@ export default function App() {
   );
 
   const region = ETHIOPIA_REGIONS[0];
-  const t = TRANSLATIONS.am;
+  const t = TRANSLATIONS[language];
 
   const [daily, setDaily] = useState<DailyWeatherPoint[]>(() =>
     buildBaselineWeatherSeries(region)
   );
+
+  useEffect(() => {
+    persistSiteLanguage(language);
+  }, [language]);
 
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, (currentUser) => {
@@ -99,9 +110,13 @@ export default function App() {
     try {
       await signInWithPopup(auth, googleAuthProvider);
     } catch (err) {
-      setAuthError(err instanceof Error ? err.message : 'በGoogle መግባት አልተሳካም');
+      setAuthError(
+        err instanceof Error
+          ? err.message
+          : bi(language, 'Google sign-in failed', 'በGoogle መግባት አልተሳካም')
+      );
     }
-  }, []);
+  }, [language]);
 
   const handleSignOut = useCallback(async () => {
     setAuthError(null);
@@ -143,20 +158,34 @@ export default function App() {
   }, [loadTelemetry]);
 
   function handleExportCsv() {
-    const headers = [
-      'ቀን',
-      'ቦታ',
-      'ኬክሮስ',
-      'ኬንትሮስ',
-      'ከፍተኛ_ሙቀት_C',
-      'ዝቅተኛ_ሙቀት_C',
-      'ዝናብ_ሚሜ',
-      'ትነት_ሚሜ',
-      'እርጥበት_pct',
-    ];
+    const headers =
+      language === 'am'
+        ? [
+            'ቀን',
+            'ቦታ',
+            'ኬክሮስ',
+            'ኬንትሮስ',
+            'ከፍተኛ_ሙቀት_C',
+            'ዝቅተኛ_ሙቀት_C',
+            'ዝናብ_ሚሜ',
+            'ትነት_ሚሜ',
+            'እርጥበት_pct',
+          ]
+        : [
+            'date',
+            'location',
+            'latitude',
+            'longitude',
+            'temp_max_c',
+            'temp_min_c',
+            'precipitation_mm',
+            'et0_mm',
+            'humidity_pct',
+          ];
+    const displayLabel = txPlaceName(language, sharedLocation.label, boundaries);
     const rows = daily.map((d) => [
       d.date,
-      `"${sharedLocation.label.replace(/"/g, '""')}"`,
+      `"${displayLabel.replace(/"/g, '""')}"`,
       sharedLocation.lat.toFixed(4),
       sharedLocation.lon.toFixed(4),
       d.tempMaxC,
@@ -180,6 +209,8 @@ export default function App() {
   if (viewMode === 'landing') {
     return (
       <LandingPage
+        language={language}
+        onChangeLanguage={setLanguage}
         user={user}
         authError={authError}
         onSignIn={handleSignIn}
@@ -198,14 +229,14 @@ export default function App() {
 
   return (
     <div className="min-h-screen bg-white text-slate-900 flex flex-col">
-      {/* Minimal Clean Top Bar (Amharic Only) */}
+      {/* Minimal Clean Top Bar (English & Amharic) */}
       <header className="sticky top-0 z-30 bg-white border-b border-slate-200">
         <div className="max-w-[1280px] mx-auto px-4 sm:px-6 h-14 flex items-center justify-between gap-4">
           <div className="flex items-center gap-6 min-w-0">
             <button
               type="button"
               onClick={() => navigateApp('landing')}
-              aria-label="ክላይሜትፋርም AI — ወደ መነሻ ገጽ"
+              aria-label={bi(language, 'ClimateFarm AI — Back to Home', 'ክላይሜትፋርም AI — ወደ መነሻ ገጽ')}
               className="flex items-center gap-2 text-left shrink-0"
             >
               <span className="w-7 h-7 rounded bg-emerald-800 text-white inline-flex items-center justify-center">
@@ -216,7 +247,10 @@ export default function App() {
               </span>
             </button>
 
-            <nav className="hidden md:flex items-center gap-1" aria-label="ዋና ማውጫ">
+            <nav
+              className="hidden md:flex items-center gap-1"
+              aria-label={bi(language, 'Main navigation', 'ዋና ማውጫ')}
+            >
               {navItems.map((item) => {
                 const active = activeTab === item.id;
                 return (
@@ -239,6 +273,8 @@ export default function App() {
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            <LanguageSwitcher language={language} onChange={setLanguage} tone="dashboard" />
+
             <button
               type="button"
               onClick={handleExportCsv}
@@ -252,7 +288,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => setMobileNavOpen((prev) => !prev)}
-              aria-label="የማውጫ ዝርዝር ክፈት ወይም ዝጋ"
+              aria-label={bi(language, 'Toggle navigation menu', 'የማውጫ ዝርዝር ክፈት ወይም ዝጋ')}
               aria-expanded={mobileNavOpen}
               className="md:hidden p-1.5 rounded border border-slate-200 text-slate-700 hover:bg-slate-50"
             >
@@ -264,7 +300,10 @@ export default function App() {
         {/* Mobile Drawer */}
         {mobileNavOpen && (
           <div className="md:hidden border-t border-slate-100 bg-white px-4 py-3 space-y-2">
-            <nav className="grid grid-cols-2 gap-1.5" aria-label="የሞባይል ማውጫ">
+            <nav
+              className="grid grid-cols-2 gap-1.5"
+              aria-label={bi(language, 'Mobile navigation', 'የሞባይል ማውጫ')}
+            >
               {navItems.map((item) => {
                 const active = activeTab === item.id;
                 return (
@@ -291,7 +330,7 @@ export default function App() {
               onClick={() => navigateApp('landing')}
               className="w-full py-1.5 text-xs text-slate-600 hover:text-slate-900 text-center border-t border-slate-100 pt-2"
             >
-              ወደ መነሻ ገጽ ተመለስ
+              {bi(language, 'Back to Home', 'ወደ መነሻ ገጽ ተመለስ')}
             </button>
           </div>
         )}
@@ -311,6 +350,7 @@ export default function App() {
 
         {activeTab === 'rainfall' && (
           <RainfallForecastView
+            language={language}
             location={sharedLocation}
             onChangeLocation={setSharedLocation}
             boundaries={boundaries}
@@ -319,6 +359,7 @@ export default function App() {
 
         {activeTab === 'drought' && (
           <DroughtView
+            language={language}
             location={sharedLocation}
             onChangeLocation={setSharedLocation}
             boundaries={boundaries}
@@ -327,6 +368,7 @@ export default function App() {
 
         {activeTab === 'validation' && (
           <ScientificValidationView
+            language={language}
             location={sharedLocation}
             onChangeLocation={setSharedLocation}
             boundaries={boundaries}

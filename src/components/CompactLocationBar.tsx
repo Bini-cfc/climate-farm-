@@ -1,6 +1,12 @@
 import { useEffect, useMemo, useState } from 'react';
 import { ChevronDown, ChevronUp, MapPin, RefreshCw } from 'lucide-react';
-import { amDynamicSummary, amPlaceName } from '../lib/amharicText';
+import {
+  bi,
+  formatCoordsLabel,
+  txDynamicSummary,
+  txPlaceName,
+  type SiteLanguage,
+} from '../lib/bilingualText';
 import type {
   SharedLocationState,
   SpatialBoundaryOption,
@@ -8,6 +14,7 @@ import type {
 } from './SharedLocationBar';
 
 interface CompactLocationBarProps {
+  language: SiteLanguage;
   location: SharedLocationState;
   onChangeLocation: (next: SharedLocationState) => void;
   verifiedLocation: VerifiedLocationInfo | null;
@@ -17,6 +24,7 @@ interface CompactLocationBarProps {
 }
 
 export function CompactLocationBar({
+  language,
   location,
   onChangeLocation,
   verifiedLocation,
@@ -73,7 +81,7 @@ export function CompactLocationBar({
       regionCode: target.code,
       zoneCode: '',
       woredaCode: '',
-      label: amPlaceName(target.name, boundaries),
+      label: target.name,
     });
   }
 
@@ -90,7 +98,7 @@ export function CompactLocationBar({
       regionCode: target.parentCode ?? location.regionCode,
       zoneCode: '',
       woredaCode: target.code,
-      label: `${amPlaceName(target.name, boundaries)}፣ ${amPlaceName(target.regionName, boundaries)}`,
+      label: `${target.name}, ${target.regionName}`,
     });
   }
 
@@ -106,7 +114,13 @@ export function CompactLocationBar({
       parsedLon < -180 ||
       parsedLon > 180
     ) {
-      setCoordError('ትክክለኛ መጋጠሚያ ያስገቡ (-90..90፣ -180..180)።');
+      setCoordError(
+        bi(
+          language,
+          'Enter valid coordinates (-90..90, -180..180).',
+          'ትክክለኛ መጋጠሚያ ያስገቡ (-90..90፣ -180..180)።'
+        )
+      );
       return;
     }
     setCoordError(null);
@@ -116,25 +130,26 @@ export function CompactLocationBar({
       regionCode: '',
       zoneCode: '',
       woredaCode: '',
-      label: `${parsedLat.toFixed(4)}°ሰ, ${parsedLon.toFixed(4)}°ም`,
+      label: `${parsedLat.toFixed(4)}°N, ${parsedLon.toFixed(4)}°E`,
     });
   }
 
+  const elevUnit = bi(language, 'm', 'ሜ');
   const placeSummary = verifiedLocation
     ? [
         verifiedLocation.nearestTown?.name
-          ? amPlaceName(verifiedLocation.nearestTown.name, boundaries)
+          ? txPlaceName(language, verifiedLocation.nearestTown.name, boundaries)
           : verifiedLocation.osmSettlement,
-        amPlaceName(verifiedLocation.regionName, boundaries),
-        verifiedLocation.nearestTown ? `${verifiedLocation.nearestTown.elevationM}ሜ` : null,
+        txPlaceName(language, verifiedLocation.regionName, boundaries),
+        verifiedLocation.nearestTown ? `${verifiedLocation.nearestTown.elevationM}${elevUnit}` : null,
       ]
         .filter(Boolean)
         .join(' · ')
-    : amPlaceName(location.label, boundaries);
+    : txPlaceName(language, location.label, boundaries);
 
   return (
     <section
-      aria-label="የቦታ መምረጫ"
+      aria-label={bi(language, 'Location selector', 'የቦታ መምረጫ')}
       className="border border-slate-200 bg-white rounded-md px-4 py-3 space-y-2.5"
     >
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -142,35 +157,39 @@ export function CompactLocationBar({
           <MapPin className="w-4 h-4 text-emerald-700 shrink-0" />
           <span className="text-sm font-medium text-slate-900 truncate">{placeSummary}</span>
           <span className="text-xs font-mono text-slate-500 tabular-nums">
-            {location.lat.toFixed(3)}°ሰ, {location.lon.toFixed(3)}°ም
+            {formatCoordsLabel(language, location.lat, location.lon, 3)}
           </span>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
           <select
-            aria-label="ክልል"
+            aria-label={bi(language, 'Region', 'ክልል')}
             value={location.regionCode}
             onChange={(e) => handleRegionSelect(e.target.value)}
             className="rounded border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-900 focus:outline-none focus:border-emerald-700"
           >
-            <option value="">ሁሉም ክልሎች ({regions.length})</option>
+            <option value="">
+              {bi(language, `All Regions (${regions.length})`, `ሁሉም ክልሎች (${regions.length})`)}
+            </option>
             {regions.map((r) => (
               <option key={r.code} value={r.code}>
-                {amPlaceName(r.name, boundaries)}
+                {txPlaceName(language, r.name, boundaries)}
               </option>
             ))}
           </select>
 
           <select
-            aria-label="ከተማ ወይም ወረዳ"
+            aria-label={bi(language, 'Town or Woreda', 'ከተማ ወይም ወረዳ')}
             value={location.woredaCode}
             onChange={(e) => handleTownSelect(e.target.value)}
             className="rounded border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-900 focus:outline-none focus:border-emerald-700"
           >
-            <option value="">ቅርብ ከተማ ({towns.length})</option>
+            <option value="">
+              {bi(language, `Nearest Town (${towns.length})`, `ቅርብ ከተማ (${towns.length})`)}
+            </option>
             {towns.map((w) => (
               <option key={w.code} value={w.code}>
-                {amPlaceName(w.name, boundaries)}
+                {txPlaceName(language, w.name, boundaries)}
               </option>
             ))}
           </select>
@@ -181,7 +200,7 @@ export function CompactLocationBar({
             aria-expanded={showCoords}
             className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded border border-slate-200 bg-white text-xs text-slate-700 hover:border-emerald-700/50 whitespace-nowrap"
           >
-            ኮርዲኔት
+            {bi(language, 'Coordinates', 'ኮርዲኔት')}
             {showCoords ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
           </button>
 
@@ -192,7 +211,7 @@ export function CompactLocationBar({
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded border border-emerald-700/30 bg-emerald-50/50 text-xs font-medium text-emerald-900 hover:bg-emerald-50 disabled:opacity-60 whitespace-nowrap"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-            {loading ? 'በማደስ ላይ' : 'አድስ'}
+            {loading ? bi(language, 'Refreshing', 'በማደስ ላይ') : bi(language, 'Refresh', 'አድስ')}
           </button>
         </div>
       </div>
@@ -202,7 +221,7 @@ export function CompactLocationBar({
           <form onSubmit={handleApplyCoords} className="flex flex-wrap items-end gap-2">
             <div>
               <label htmlFor="compact-lat" className="block text-[11px] text-slate-500 mb-0.5">
-                ኬክሮስ (°ሰ)
+                {bi(language, 'Latitude (°N)', 'ኬክሮስ (°ሰ)')}
               </label>
               <input
                 id="compact-lat"
@@ -215,7 +234,7 @@ export function CompactLocationBar({
             </div>
             <div>
               <label htmlFor="compact-lon" className="block text-[11px] text-slate-500 mb-0.5">
-                ኬንትሮስ (°ም)
+                {bi(language, 'Longitude (°E)', 'ኬንትሮስ (°ም)')}
               </label>
               <input
                 id="compact-lon"
@@ -230,17 +249,22 @@ export function CompactLocationBar({
               type="submit"
               className="px-3 py-1.5 rounded bg-emerald-800 text-white text-xs font-medium hover:bg-emerald-900"
             >
-              ቦታውን ተግብር
+              {bi(language, 'Apply Location', 'ቦታውን ተግብር')}
             </button>
           </form>
 
           {verifiedLocation && (
             <p className="text-[11px] text-slate-500 max-w-2xl">
-              {amPlaceName(verifiedLocation.regionName, boundaries)} (
-              {verifiedLocation.regionVerifiedByPolygon ? 'በPostGIS ተረጋግጧል' : 'ቅርብ ክልል'})
-              {verifiedLocation.osmWoredaOrCounty ? ` · ወረዳ/ዞን: ${verifiedLocation.osmWoredaOrCounty}` : ''}
+              {txPlaceName(language, verifiedLocation.regionName, boundaries)} (
+              {verifiedLocation.regionVerifiedByPolygon
+                ? bi(language, 'PostGIS polygon verified', 'በPostGIS ተረጋግጧል')
+                : bi(language, 'Nearest region', 'ቅርብ ክልል')}
+              )
+              {verifiedLocation.osmWoredaOrCounty
+                ? ` · ${bi(language, 'Woreda/Zone', 'ወረዳ/ዞን')}: ${verifiedLocation.osmWoredaOrCounty}`
+                : ''}
               {' · '}
-              {amDynamicSummary(verifiedLocation.limitationNote)}
+              {txDynamicSummary(language, verifiedLocation.limitationNote)}
             </p>
           )}
           {coordError && <p className="text-xs text-red-700">{coordError}</p>}

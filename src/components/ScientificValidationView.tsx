@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AlertTriangle, ShieldCheck } from 'lucide-react';
 import {
-  amDynamicSummary,
-  amModelName,
-  amMonthLabel,
-  amPlaceName,
-  amProviderLabel,
-} from '../lib/amharicText';
+  bi,
+  txDynamicSummary,
+  txModelName,
+  txMonthLabel,
+  txPlaceName,
+  txProviderLabel,
+  type SiteLanguage,
+} from '../lib/bilingualText';
 import { CoordinatedLocationFetcher } from '../lib/requestScheduler';
 import type { ScientificValidationReport } from '../lib/scientificValidation';
 import type { SpatialAggregationResult } from '../lib/spatialAggregation';
@@ -43,6 +45,7 @@ interface ValidationBenchmarkResponse {
 }
 
 interface ScientificValidationViewProps {
+  language: SiteLanguage;
   location: SharedLocationState;
   onChangeLocation: (next: SharedLocationState) => void;
   boundaries: SpatialBoundaryOption[];
@@ -54,6 +57,7 @@ const validationScheduler = new CoordinatedLocationFetcher<ValidationBenchmarkRe
 });
 
 export function ScientificValidationView({
+  language,
   location,
   onChangeLocation,
   boundaries,
@@ -78,7 +82,7 @@ export function ScientificValidationView({
           );
           const json = (await res.json()) as ValidationBenchmarkResponse;
           if (!res.ok || json.unavailable || !json.validation) {
-            const err = new Error(json.error || `የማረጋገጫ መረጃ HTTP ${res.status}`) as Error & {
+            const err = new Error(json.error || `Validation Benchmark HTTP ${res.status}`) as Error & {
               statusCode?: number;
               statusState?: string;
             };
@@ -105,7 +109,7 @@ export function ScientificValidationView({
         onError: (err, prev) => {
           setLoading(false);
           const typed = err as Error & { statusCode?: number; statusState?: string };
-          const msg = typed.message || 'የማረጋገጫ ስሌት ማከናወን አልተቻለም።';
+          const msg = typed.message || 'Unable to compute validation benchmark.';
           if (prev) {
             setErrorState(null);
             setData({ ...prev, cached: true });
@@ -159,23 +163,33 @@ export function ScientificValidationView({
       .filter((d) => d.timescale === 'SPI-3')
       .sort((a, b) => b.testMetrics.f1Score - a.testMetrics.f1Score)[0] ?? null;
 
+  const mmUnit = bi(language, 'mm', 'ሚሜ');
+  const unavailLabel = bi(language, 'Unavailable', 'አይገኝም');
+
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-baseline justify-between gap-2">
         <div>
-          <h1 className="text-xl font-semibold text-slate-900">የሞዴል ትክክለኛነት ማረጋገጫ</h1>
+          <h1 className="text-xl font-semibold text-slate-900">
+            {bi(language, 'Model Validation & Benchmarks', 'የሞዴል ትክክለኛነት ማረጋገጫ')}
+          </h1>
           <p className="text-xs text-slate-500 mt-0.5">
-            ከወደፊት መረጃ ምንም ፍሰት የሌለበት ነፃ የታሪክ ሙከራ።
+            {bi(
+              language,
+              'Chronological out-of-sample evaluation with strict future-data leakage protection.',
+              'ከወደፊት መረጃ ምንም ፍሰት የሌለበት ነፃ የታሪክ ሙከራ።'
+            )}
           </p>
         </div>
         {data?.retrievedAt && (
           <span className="text-xs font-mono text-slate-500 tabular-nums">
-            ተገምግሟል {data.retrievedAt.slice(0, 16).replace('T', ' ')} UTC
+            {bi(language, 'Evaluated', 'ተገምግሟል')} {data.retrievedAt.slice(0, 16).replace('T', ' ')} UTC
           </span>
         )}
       </div>
 
       <CompactLocationBar
+        language={language}
         location={location}
         onChangeLocation={onChangeLocation}
         verifiedLocation={data?.location ?? null}
@@ -203,8 +217,10 @@ export function ScientificValidationView({
           <div className="flex items-start gap-3">
             <AlertTriangle className="w-5 h-5 text-red-700 shrink-0 mt-0.5" />
             <div>
-              <h2 className="text-sm font-semibold text-slate-900">የማረጋገጫ መረጃ አይገኝም</h2>
-              <p className="text-xs text-slate-600 mt-1">{amDynamicSummary(errorState.message)}</p>
+              <h2 className="text-sm font-semibold text-slate-900">
+                {bi(language, 'Validation Benchmark Unavailable', 'የማረጋገጫ መረጃ አይገኝም')}
+              </h2>
+              <p className="text-xs text-slate-600 mt-1">{txDynamicSummary(language, errorState.message)}</p>
             </div>
           </div>
           <button
@@ -212,7 +228,7 @@ export function ScientificValidationView({
             onClick={() => loadBenchmark(location.lat, location.lon, { forceRefresh: true, immediate: true })}
             className="px-3.5 py-1.5 rounded bg-emerald-800 text-white text-xs font-medium hover:bg-emerald-900"
           >
-            እንደገና ሞክር
+            {bi(language, 'Retry', 'እንደገና ሞክር')}
           </button>
         </div>
       )}
@@ -224,96 +240,116 @@ export function ScientificValidationView({
             <div className="flex items-center gap-2 text-slate-700">
               <ShieldCheck className="w-4 h-4 text-emerald-700 shrink-0" />
               <span>
-                <strong className="text-slate-900">ከወደፊት መረጃ ፍሰት የለም</strong> ·{' '}
-                {val.mlTrainingGatePassed ? 'መስፈርቱን አልፏል (≥180 ወራት)' : 'የML መስፈርት አልተሟላም'} ·{' '}
+                <strong className="text-slate-900">
+                  {bi(language, 'No future data leakage', 'ከወደፊት መረጃ ፍሰት የለም')}
+                </strong>{' '}
+                ·{' '}
+                {val.mlTrainingGatePassed
+                  ? bi(language, 'Gate passed (≥180 months)', 'መስፈርቱን አልፏል (≥180 ወራት)')
+                  : bi(language, 'ML training gate incomplete', 'የML መስፈርት አልተሟላም')}{' '}
+                ·{' '}
                 <span className="font-mono text-slate-500">
-                  {amMonthLabel(val.trainingWindow)} → {amMonthLabel(val.testWindow)}
+                  {txMonthLabel(language, val.trainingWindow)} → {txMonthLabel(language, val.testWindow)}
                 </span>
               </span>
             </div>
             <span className="font-mono text-[11px] text-slate-500 tabular-nums">
-              {val.evaluatedMonthlyObservations} ተከታታይ ወራት
+              {val.evaluatedMonthlyObservations} {bi(language, 'consecutive months', 'ተከታታይ ወራት')}
             </span>
           </div>
 
           {!val.available ? (
             <div className="border border-amber-200 bg-amber-50/40 rounded-md p-4 text-xs text-amber-900">
-              <strong>የML ስልጠና ታግዷል:</strong> {amDynamicSummary(val.mlGateReason)}
+              <strong>{bi(language, 'ML validation paused:', 'የML ስልጠና ታግዷል:')}</strong>{' '}
+              {txDynamicSummary(language, val.mlGateReason)}
             </div>
           ) : (
             <>
               {/* Top 3 Primary Out-of-Sample Metrics */}
               <div className="grid grid-cols-1 md:grid-cols-3 border border-slate-200 rounded-md divide-y md:divide-y-0 md:divide-x divide-slate-200 bg-white">
                 <div className="p-4 space-y-1">
-                  <div className="text-xs text-slate-500">የ1-ቀን ኦፕሬሽናል NWP ማህደር</div>
+                  <div className="text-xs text-slate-500">
+                    {bi(language, '1-Day Operational NWP Archive', 'የ1-ቀን ኦፕሬሽናል NWP ማህደር')}
+                  </div>
                   {val.nwpVerification.available && val.nwpVerification.metrics ? (
                     <>
                       <div className="flex items-baseline justify-between font-mono tabular-nums">
                         <span className="text-2xl font-semibold text-slate-900">
-                          {val.nwpVerification.metrics.maeMm} ሚሜ
+                          {val.nwpVerification.metrics.maeMm} {mmUnit}
                         </span>
                         <span className="text-xs font-semibold text-emerald-800">
-                          ብቃት{' '}
+                          {bi(language, 'Skill', 'ብቃት')}{' '}
                           {val.nwpVerification.metrics.skillScoreVsClimatology > 0
                             ? `+${val.nwpVerification.metrics.skillScoreVsClimatology}`
                             : val.nwpVerification.metrics.skillScoreVsClimatology}
                         </span>
                       </div>
                       <div className="text-[11px] text-slate-500 font-mono tabular-nums">
-                        ECMWF IFS 0.25° MAE · RMSE {val.nwpVerification.metrics.rmseMm} ሚሜ ({val.nwpVerification.evaluatedDays} ቀን)
+                        ECMWF IFS 0.25° MAE · RMSE {val.nwpVerification.metrics.rmseMm} {mmUnit} (
+                        {val.nwpVerification.evaluatedDays} {bi(language, 'days', 'ቀን')})
                       </div>
                     </>
                   ) : nwpHorizon ? (
                     <>
                       <div className="flex items-baseline justify-between font-mono tabular-nums">
                         <span className="text-2xl font-semibold text-slate-900">
-                          {nwpHorizon.testMaeMm} ሚሜ
+                          {nwpHorizon.testMaeMm} {mmUnit}
                         </span>
                         <span className="text-xs font-semibold text-emerald-800">
-                          ብቃት {nwpHorizon.testSkillVsClimatology > 0 ? `+${nwpHorizon.testSkillVsClimatology}` : nwpHorizon.testSkillVsClimatology}
+                          {bi(language, 'Skill', 'ብቃት')}{' '}
+                          {nwpHorizon.testSkillVsClimatology > 0
+                            ? `+${nwpHorizon.testSkillVsClimatology}`
+                            : nwpHorizon.testSkillVsClimatology}
                         </span>
                       </div>
-                      <div className="text-[11px] text-slate-500">{amModelName(nwpHorizon.bestModelName)}</div>
+                      <div className="text-[11px] text-slate-500">
+                        {txModelName(language, nwpHorizon.bestModelName)}
+                      </div>
                     </>
                   ) : (
                     <p className="text-xs text-slate-500 pt-1">
                       {val.nwpVerification.unavailableReason
-                        ? amDynamicSummary(val.nwpVerification.unavailableReason)
-                        : 'ያለፈው NWP መረጃ አይገኝም።'}
+                        ? txDynamicSummary(language, val.nwpVerification.unavailableReason)
+                        : bi(language, 'Historical NWP archive unavailable.', 'ያለፈው NWP መረጃ አይገኝም።')}
                     </p>
                   )}
                 </div>
 
                 <div className="p-4 space-y-1">
-                  <div className="text-xs text-slate-500">የ1-ወር የዝናብ ትንበያ ብቃት (የሙከራ ወቅት)</div>
+                  <div className="text-xs text-slate-500">
+                    {bi(language, '1-Month Rainfall Skill (Test Set)', 'የ1-ወር የዝናብ ትንበያ ብቃት (የሙከራ ወቅት)')}
+                  </div>
                   {oneMonthHorizon ? (
                     <>
                       <div className="flex items-baseline justify-between font-mono tabular-nums">
                         <span className="text-2xl font-semibold text-slate-900">
-                          {oneMonthHorizon.testMaeMm} ሚሜ
+                          {oneMonthHorizon.testMaeMm} {mmUnit}
                         </span>
                         <span
                           className={`text-xs font-semibold ${
                             oneMonthHorizon.testSkillVsClimatology > 0 ? 'text-emerald-800' : 'text-amber-700'
                           }`}
                         >
-                          ብቃት{' '}
+                          {bi(language, 'Skill', 'ብቃት')}{' '}
                           {oneMonthHorizon.testSkillVsClimatology > 0
                             ? `+${oneMonthHorizon.testSkillVsClimatology}`
                             : oneMonthHorizon.testSkillVsClimatology}
                         </span>
                       </div>
                       <div className="text-[11px] text-slate-500 font-mono tabular-nums">
-                        {amModelName(oneMonthHorizon.bestModelName)} · RMSE {oneMonthHorizon.testRmseMm} ሚሜ
+                        {txModelName(language, oneMonthHorizon.bestModelName)} · RMSE{' '}
+                        {oneMonthHorizon.testRmseMm} {mmUnit}
                       </div>
                     </>
                   ) : (
-                    <p className="text-xs text-slate-500">አይገኝም</p>
+                    <p className="text-xs text-slate-500">{unavailLabel}</p>
                   )}
                 </div>
 
                 <div className="p-4 space-y-1">
-                  <div className="text-xs text-slate-500">የ3-ወር የድርቅ መለያ ሞዴል (SPI-3)</div>
+                  <div className="text-xs text-slate-500">
+                    {bi(language, '3-Month Drought Classifier (SPI-3)', 'የ3-ወር የድርቅ መለያ ሞዴል (SPI-3)')}
+                  </div>
                   {bestSpi3Classifier ? (
                     <>
                       <div className="flex items-baseline justify-between font-mono tabular-nums">
@@ -325,11 +361,14 @@ export function ScientificValidationView({
                         </span>
                       </div>
                       <div className="text-[11px] text-slate-500 font-mono tabular-nums">
-                        {amModelName(bestSpi3Classifier.modelName)} · Recall {bestSpi3Classifier.testMetrics.recall.toFixed(2)}
+                        {txModelName(language, bestSpi3Classifier.modelName)} · Recall{' '}
+                        {bestSpi3Classifier.testMetrics.recall.toFixed(2)}
                       </div>
                     </>
                   ) : (
-                    <p className="text-xs text-slate-500">የSPI-3 ምደባ አይገኝም</p>
+                    <p className="text-xs text-slate-500">
+                      {bi(language, 'SPI-3 classifier metrics unavailable.', 'የSPI-3 ምደባ አይገኝም')}
+                    </p>
                   )}
                 </div>
               </div>
@@ -340,24 +379,32 @@ export function ScientificValidationView({
                   <div className="flex flex-wrap items-start justify-between gap-2">
                     <div>
                       <h2 className="text-sm font-semibold text-slate-900">
-                        በሙከራ ወቅት የተተነበየ እና የተመዘገበ ወርሃዊ ዝናብ ({series.length} የሙከራ ወራት)
+                        {bi(
+                          language,
+                          `Predicted vs. Observed Monthly Rainfall (${series.length} Test Months)`,
+                          `በሙከራ ወቅት የተተነበየ እና የተመዘገበ ወርሃዊ ዝናብ (${series.length} የሙከራ ወራት)`
+                        )}
                       </h2>
                       <p className="text-[11px] text-slate-500 mt-0.5">
-                        እያንዳንዱ ወር ከመድረሱ በፊት በታሪካዊ መረጃ ብቻ የተተነበየ።
+                        {bi(
+                          language,
+                          'Each test month was predicted strictly prior to observation using past records only.',
+                          'እያንዳንዱ ወር ከመድረሱ በፊት በታሪካዊ መረጃ ብቻ የተተነበየ።'
+                        )}
                       </p>
                     </div>
                     <div className="flex flex-wrap items-center gap-4 text-[11px] text-slate-600">
                       <span className="inline-flex items-center gap-1.5">
                         <span className="w-2.5 h-2.5 bg-slate-300 inline-block rounded-xs" />
-                        የተመዘገበ (ሚሜ)
+                        {bi(language, 'Observed (mm)', 'የተመዘገበ (ሚሜ)')}
                       </span>
                       <span className="inline-flex items-center gap-1.5">
                         <span className="w-3.5 h-0.5 border-t border-dashed border-slate-500 inline-block" />
-                        ታሪካዊ አማካይ
+                        {bi(language, 'Climatology', 'ታሪካዊ አማካይ')}
                       </span>
                       <span className="inline-flex items-center gap-1.5">
                         <span className="w-3.5 h-0.5 bg-emerald-600 inline-block" />
-                        Ridge ሊኒየር
+                        {bi(language, 'Ridge Linear', 'Ridge ሊኒየር')}
                       </span>
                       <span className="inline-flex items-center gap-1.5">
                         <span className="w-3.5 h-0.5 bg-emerald-950 inline-block" />
@@ -371,7 +418,11 @@ export function ScientificValidationView({
                       viewBox={`0 0 ${chartW} ${chartH}`}
                       className="w-full h-auto min-w-[500px]"
                       role="img"
-                      aria-label="በሙከራ ወቅት የተተነበየ እና የተመዘገበ ወርሃዊ ዝናብ"
+                      aria-label={bi(
+                        language,
+                        'Out-of-sample predicted vs observed monthly rainfall',
+                        'በሙከራ ወቅት የተተነበየ እና የተመዘገበ ወርሃዊ ዝናብ'
+                      )}
                     >
                       {[0, 0.25, 0.5, 0.75, 1].map((frac) => {
                         const y = pT + iH * (1 - frac);
@@ -385,7 +436,7 @@ export function ScientificValidationView({
                           </g>
                         );
                       })}
-                      <text x={8} y={13} fontSize="9.5" fill="#475569">ሚሜ</text>
+                      <text x={8} y={13} fontSize="9.5" fill="#475569">{mmUnit}</text>
 
                       {series.map((pt, idx) => {
                         const slotW = iW / series.length;
@@ -412,7 +463,7 @@ export function ScientificValidationView({
                                 fontSize="8.5"
                                 fill="#64748b"
                               >
-                                {amMonthLabel(pt.periodLabel)}
+                                {txMonthLabel(language, pt.periodLabel)}
                               </text>
                             )}
                           </g>
@@ -448,42 +499,85 @@ export function ScientificValidationView({
               {/* Expandable Detailed Evaluations */}
               <div className="border border-slate-200 rounded-md overflow-hidden">
                 <ExpandableSection
-                  title="ሙሉ የዝናብ ሞዴሎች ንጽጽር (ስልጠና እና የሙከራ ውጤት)"
-                  summary={`${val.rainfallModels.length} ሞዴሎች · MAE፣ RMSE፣ R²፣ ትስስር (r)፣ Brier እና ከአማካይ ብልጫ`}
+                  language={language}
+                  title={bi(
+                    language,
+                    'Full Rainfall Model Comparison (Train vs. Test)',
+                    'ሙሉ የዝናብ ሞዴሎች ንጽጽር (ስልጠና እና የሙከራ ውጤት)'
+                  )}
+                  summary={
+                    language === 'am'
+                      ? `${val.rainfallModels.length} ሞዴሎች · MAE፣ RMSE፣ R²፣ ትስስር (r)፣ Brier እና ከአማካይ ብልጫ`
+                      : `${val.rainfallModels.length} models · MAE, RMSE, R², Correlation (r), Brier, and Skill Score`
+                  }
                 >
                   <div className="overflow-x-auto pt-2">
                     <table className="w-full text-left text-xs border-collapse">
                       <thead>
                         <tr className="border-b border-slate-200 text-slate-500">
-                          <th className="py-2 pr-3 font-medium">ሞዴል</th>
-                          <th className="py-2 px-2 font-medium">ጊዜ</th>
-                          <th className="py-2 px-2 font-medium text-right">የስልጠና RMSE</th>
-                          <th className="py-2 px-2 font-medium text-right">የሙከራ MAE</th>
-                          <th className="py-2 px-2 font-medium text-right">የሙከራ RMSE</th>
-                          <th className="py-2 px-2 font-medium text-right">የሙከራ R²</th>
-                          <th className="py-2 px-2 font-medium text-right">ትስስር (r)</th>
+                          <th className="py-2 pr-3 font-medium">{bi(language, 'Model', 'ሞዴል')}</th>
+                          <th className="py-2 px-2 font-medium">{bi(language, 'Horizon', 'ጊዜ')}</th>
+                          <th className="py-2 px-2 font-medium text-right">
+                            {bi(language, 'Train RMSE', 'የስልጠና RMSE')}
+                          </th>
+                          <th className="py-2 px-2 font-medium text-right">
+                            {bi(language, 'Test MAE', 'የሙከራ MAE')}
+                          </th>
+                          <th className="py-2 px-2 font-medium text-right">
+                            {bi(language, 'Test RMSE', 'የሙከራ RMSE')}
+                          </th>
+                          <th className="py-2 px-2 font-medium text-right">
+                            {bi(language, 'Test R²', 'የሙከራ R²')}
+                          </th>
+                          <th className="py-2 px-2 font-medium text-right">
+                            {bi(language, 'Corr (r)', 'ትስስር (r)')}
+                          </th>
                           <th className="py-2 px-2 font-medium text-right">Brier</th>
-                          <th className="py-2 pl-2 font-medium text-right">ከአማካይ ብልጫ</th>
+                          <th className="py-2 pl-2 font-medium text-right">
+                            {bi(language, 'Skill vs. Mean', 'ከአማካይ ብልጫ')}
+                          </th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100 font-mono tabular-nums">
                         {val.rainfallModels.map((row) => (
                           <tr key={row.modelId} className="hover:bg-slate-50">
                             <td className="py-2 pr-3 font-sans">
-                              <div className="font-medium text-slate-900">{amModelName(row.modelName)}</div>
-                              <div className="text-[10px] text-slate-500">{amModelName(row.category)}</div>
+                              <div className="font-medium text-slate-900">
+                                {txModelName(language, row.modelName)}
+                              </div>
+                              <div className="text-[10px] text-slate-500">
+                                {txModelName(language, row.category)}
+                              </div>
                             </td>
-                            <td className="py-2 px-2 font-sans text-slate-600">{amModelName(row.horizonLabel)}</td>
-                            <td className="py-2 px-2 text-right text-slate-500">{row.trainMetrics.rmseMm} ሚሜ</td>
-                            <td className="py-2 px-2 text-right text-slate-800">{row.testMetrics.maeMm} ሚሜ</td>
-                            <td className="py-2 px-2 text-right font-semibold text-slate-900">{row.testMetrics.rmseMm} ሚሜ</td>
-                            <td className="py-2 px-2 text-right text-slate-700">{row.testMetrics.rSquared.toFixed(3)}</td>
-                            <td className="py-2 px-2 text-right text-slate-700">{row.testMetrics.correlation.toFixed(3)}</td>
+                            <td className="py-2 px-2 font-sans text-slate-600">
+                              {txModelName(language, row.horizonLabel)}
+                            </td>
+                            <td className="py-2 px-2 text-right text-slate-500">
+                              {row.trainMetrics.rmseMm} {mmUnit}
+                            </td>
+                            <td className="py-2 px-2 text-right text-slate-800">
+                              {row.testMetrics.maeMm} {mmUnit}
+                            </td>
+                            <td className="py-2 px-2 text-right font-semibold text-slate-900">
+                              {row.testMetrics.rmseMm} {mmUnit}
+                            </td>
                             <td className="py-2 px-2 text-right text-slate-700">
-                              {row.testMetrics.brierScore !== null ? row.testMetrics.brierScore.toFixed(3) : '—'}
+                              {row.testMetrics.rSquared.toFixed(3)}
+                            </td>
+                            <td className="py-2 px-2 text-right text-slate-700">
+                              {row.testMetrics.correlation.toFixed(3)}
+                            </td>
+                            <td className="py-2 px-2 text-right text-slate-700">
+                              {row.testMetrics.brierScore !== null
+                                ? row.testMetrics.brierScore.toFixed(3)
+                                : '—'}
                             </td>
                             <td className="py-2 pl-2 text-right font-semibold">
-                              <span className={row.improvesOverClimatology ? 'text-emerald-700' : 'text-slate-600'}>
+                              <span
+                                className={
+                                  row.improvesOverClimatology ? 'text-emerald-700' : 'text-slate-600'
+                                }
+                              >
                                 {row.testMetrics.skillScoreVsClimatology > 0
                                   ? `+${row.testMetrics.skillScoreVsClimatology.toFixed(3)}`
                                   : row.testMetrics.skillScoreVsClimatology.toFixed(3)}
@@ -497,13 +591,26 @@ export function ScientificValidationView({
                 </ExpandableSection>
 
                 <ExpandableSection
-                  title="የድርቅ መለያ ሞዴሎች እና የትክክለኛነት ሰንጠረዥ (SPI-1፣ SPI-3፣ SPI-6፣ SPI-12)"
-                  summary="Precision፣ Recall፣ F1፣ Brier Score እና TP/FP/TN/FN በሙከራ ወራት"
+                  language={language}
+                  title={bi(
+                    language,
+                    'Drought Classifiers & Confusion Matrices (SPI-1, SPI-3, SPI-6, SPI-12)',
+                    'የድርቅ መለያ ሞዴሎች እና የትክክለኛነት ሰንጠረዥ (SPI-1፣ SPI-3፣ SPI-6፣ SPI-12)'
+                  )}
+                  summary={bi(
+                    language,
+                    'Precision, Recall, F1, Brier Score, and TP/FP/TN/FN across out-of-sample test months',
+                    'Precision፣ Recall፣ F1፣ Brier Score እና TP/FP/TN/FN በሙከራ ወራት'
+                  )}
                 >
                   <div className="space-y-3 pt-2">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="text-xs text-slate-500">
-                        የድርቅ ክስተት መለያ ሙከራ (SPI ≤ −1.0)
+                        {bi(
+                          language,
+                          'Out-of-sample drought event detection (SPI ≤ −1.0)',
+                          'የድርቅ ክስተት መለያ ሙከራ (SPI ≤ −1.0)'
+                        )}
                       </span>
                       <div className="inline-flex items-center border border-slate-200 rounded p-0.5">
                         {(['SPI-1', 'SPI-3', 'SPI-6', 'SPI-12'] as const).map((ts) => (
@@ -527,20 +634,26 @@ export function ScientificValidationView({
                       <table className="w-full text-left text-xs border-collapse">
                         <thead>
                           <tr className="border-b border-slate-200 text-slate-500">
-                            <th className="py-2 pr-3 font-medium">መለያ ሞዴል</th>
+                            <th className="py-2 pr-3 font-medium">
+                              {bi(language, 'Classifier', 'መለያ ሞዴል')}
+                            </th>
                             <th className="py-2 px-2 font-medium text-right">Precision</th>
                             <th className="py-2 px-2 font-medium text-right">Recall</th>
-                            <th className="py-2 px-2 font-medium text-right">የሙከራ F1</th>
+                            <th className="py-2 px-2 font-medium text-right">
+                              {bi(language, 'Test F1', 'የሙከራ F1')}
+                            </th>
                             <th className="py-2 px-2 font-medium text-right">Brier</th>
                             <th className="py-2 px-2 font-medium text-right">TP / FP / TN / FN</th>
-                            <th className="py-2 pl-2 font-medium text-right">የስልጠና F1</th>
+                            <th className="py-2 pl-2 font-medium text-right">
+                              {bi(language, 'Train F1', 'የስልጠና F1')}
+                            </th>
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-slate-100 font-mono tabular-nums">
                           {filteredDroughtRows.map((row) => (
                             <tr key={`${row.timescale}-${row.modelName}`} className="hover:bg-slate-50">
                               <td className="py-2 pr-3 font-sans font-medium text-slate-900">
-                                {amModelName(row.modelName)}
+                                {txModelName(language, row.modelName)}
                               </td>
                               <td className="py-2 px-2 text-right">{row.testMetrics.precision.toFixed(3)}</td>
                               <td className="py-2 px-2 text-right">{row.testMetrics.recall.toFixed(3)}</td>
@@ -564,29 +677,51 @@ export function ScientificValidationView({
                 </ExpandableSection>
 
                 <ExpandableSection
-                  title="ኦፕሬሽናል NWP እና የኢትዮጵያ 4-ጣቢያዎች ንጽጽር"
-                  summary="የECMWF IFS 0.25° ዕለታዊ ማህደር እና ከደጋ እስከ ቆላ የጣቢያዎች RMSE"
+                  language={language}
+                  title={bi(
+                    language,
+                    'Operational NWP & 4-Station Ethiopia Benchmark',
+                    'ኦፕሬሽናል NWP እና የኢትዮጵያ 4-ጣቢያዎች ንጽጽር'
+                  )}
+                  summary={bi(
+                    language,
+                    'ECMWF IFS 0.25° daily archive and cross-zone highland-to-lowland RMSE comparison',
+                    'የECMWF IFS 0.25° ዕለታዊ ማህደር እና ከደጋ እስከ ቆላ የጣቢያዎች RMSE'
+                  )}
                 >
                   <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 pt-2 text-xs">
                     <div className="space-y-2">
-                      <h3 className="font-semibold text-slate-900">ኦፕሬሽናል NWP ትንበያ ማህደር</h3>
+                      <h3 className="font-semibold text-slate-900">
+                        {bi(language, 'Operational NWP Forecast Archive', 'ኦፕሬሽናል NWP ትንበያ ማህደር')}
+                      </h3>
                       {val.nwpVerification.available && val.nwpVerification.metrics ? (
                         <div className="space-y-2">
                           <p className="text-slate-600">
-                            {amProviderLabel(val.nwpVerification.provider)} — {val.nwpVerification.evaluatedDays} ዕለታዊ ጥንዶች ({amMonthLabel(val.nwpVerification.periodLabel)})።
+                            {txProviderLabel(language, val.nwpVerification.provider)} —{' '}
+                            {val.nwpVerification.evaluatedDays}{' '}
+                            {bi(language, 'paired daily runs', 'ዕለታዊ ጥንዶች')} (
+                            {txMonthLabel(language, val.nwpVerification.periodLabel)}).
                           </p>
                           <div className="grid grid-cols-4 gap-2 font-mono tabular-nums border border-slate-200 rounded p-3">
                             <div>
                               <span className="text-[10px] text-slate-500 block">MAE</span>
-                              <span className="font-semibold text-slate-900">{val.nwpVerification.metrics.maeMm} ሚሜ</span>
+                              <span className="font-semibold text-slate-900">
+                                {val.nwpVerification.metrics.maeMm} {mmUnit}
+                              </span>
                             </div>
                             <div>
                               <span className="text-[10px] text-slate-500 block">RMSE</span>
-                              <span className="font-semibold text-slate-900">{val.nwpVerification.metrics.rmseMm} ሚሜ</span>
+                              <span className="font-semibold text-slate-900">
+                                {val.nwpVerification.metrics.rmseMm} {mmUnit}
+                              </span>
                             </div>
                             <div>
-                              <span className="text-[10px] text-slate-500 block">ትስስር</span>
-                              <span className="font-semibold text-slate-900">{val.nwpVerification.metrics.correlation.toFixed(3)}</span>
+                              <span className="text-[10px] text-slate-500 block">
+                                {bi(language, 'Corr', 'ትስስር')}
+                              </span>
+                              <span className="font-semibold text-slate-900">
+                                {val.nwpVerification.metrics.correlation.toFixed(3)}
+                              </span>
                             </div>
                             <div>
                               <span className="text-[10px] text-slate-500 block">Brier</span>
@@ -599,43 +734,62 @@ export function ScientificValidationView({
                       ) : (
                         <p className="text-slate-600">
                           {val.nwpVerification.unavailableReason
-                            ? amDynamicSummary(val.nwpVerification.unavailableReason)
-                            : 'የNWP ማረጋገጫ አይገኝም።'}
+                            ? txDynamicSummary(language, val.nwpVerification.unavailableReason)
+                            : bi(language, 'NWP verification unavailable.', 'የNWP ማረጋገጫ አይገኝም።')}
                         </p>
                       )}
                     </div>
 
                     <div className="space-y-2">
-                      <h3 className="font-semibold text-slate-900">የኢትዮጵያ የበርካታ ጣቢያዎች ንጽጽር</h3>
+                      <h3 className="font-semibold text-slate-900">
+                        {bi(language, 'Multi-Station Ethiopia Benchmark', 'የኢትዮጵያ የበርካታ ጣቢያዎች ንጽጽር')}
+                      </h3>
                       {data?.spatialAggregation && (
                         <p className="text-slate-600">
-                          የ4-ጣቢያ አማካይ (3-ወር): {data.spatialAggregation.meanMm ?? '—'} ሚሜ · ልዩነት:{' '}
-                          {data.spatialAggregation.minMm ?? '—'}–{data.spatialAggregation.maxMm ?? '—'} ሚሜ።{' '}
-                          {amDynamicSummary(data.spatialAggregation.representativenessWarning)}
+                          {bi(language, '4-station mean (3-month):', 'የ4-ጣቢያ አማካይ (3-ወር):')}{' '}
+                          {data.spatialAggregation.meanMm ?? '—'} {mmUnit} ·{' '}
+                          {bi(language, 'Spread:', 'ልዩነት:')}{' '}
+                          {data.spatialAggregation.minMm ?? '—'}–{data.spatialAggregation.maxMm ?? '—'}{' '}
+                          {mmUnit}. {txDynamicSummary(language, data.spatialAggregation.representativenessWarning)}
                         </p>
                       )}
                       {data?.geographicPerformance && data.geographicPerformance.length > 0 && (
                         <table className="w-full text-left text-[11px] border-collapse font-mono tabular-nums">
                           <thead>
                             <tr className="border-b border-slate-200 text-slate-500 font-sans">
-                              <th className="py-1.5 pr-2 font-medium">ጣቢያ</th>
-                              <th className="py-1.5 px-2 text-right font-medium">ከፍታ</th>
-                              <th className="py-1.5 px-2 text-right font-medium">አማካይ RMSE</th>
+                              <th className="py-1.5 pr-2 font-medium">{bi(language, 'Station', 'ጣቢያ')}</th>
+                              <th className="py-1.5 px-2 text-right font-medium">
+                                {bi(language, 'Elev', 'ከፍታ')}
+                              </th>
+                              <th className="py-1.5 px-2 text-right font-medium">
+                                {bi(language, 'Clim RMSE', 'አማካይ RMSE')}
+                              </th>
                               <th className="py-1.5 px-2 text-right font-medium">Ridge RMSE</th>
-                              <th className="py-1.5 pl-2 text-right font-medium">ብቃት</th>
+                              <th className="py-1.5 pl-2 text-right font-medium">
+                                {bi(language, 'Skill', 'ብቃት')}
+                              </th>
                             </tr>
                           </thead>
                           <tbody className="divide-y divide-slate-100">
                             {data.geographicPerformance.map((g) => (
                               <tr key={g.station}>
                                 <td className="py-1.5 pr-2 font-sans text-slate-900">
-                                  {amPlaceName(g.station, boundaries)}
+                                  {txPlaceName(language, g.station, boundaries)}
                                 </td>
-                                <td className="py-1.5 px-2 text-right text-slate-600">{g.elevationM}ሜ</td>
-                                <td className="py-1.5 px-2 text-right text-slate-600">{g.climatologyTestRmseMm ?? '—'}</td>
-                                <td className="py-1.5 px-2 text-right font-semibold text-slate-900">{g.ridgeTestRmseMm ?? '—'}</td>
+                                <td className="py-1.5 px-2 text-right text-slate-600">
+                                  {g.elevationM}
+                                  {bi(language, 'm', 'ሜ')}
+                                </td>
+                                <td className="py-1.5 px-2 text-right text-slate-600">
+                                  {g.climatologyTestRmseMm ?? '—'}
+                                </td>
+                                <td className="py-1.5 px-2 text-right font-semibold text-slate-900">
+                                  {g.ridgeTestRmseMm ?? '—'}
+                                </td>
                                 <td className="py-1.5 pl-2 text-right">
-                                  <span className={(g.ridgeTestSkill ?? 0) > 0 ? 'text-emerald-700' : 'text-slate-600'}>
+                                  <span
+                                    className={(g.ridgeTestSkill ?? 0) > 0 ? 'text-emerald-700' : 'text-slate-600'}
+                                  >
                                     {g.ridgeTestSkill !== null ? g.ridgeTestSkill.toFixed(3) : '—'}
                                   </span>
                                 </td>
@@ -649,21 +803,55 @@ export function ScientificValidationView({
                 </ExpandableSection>
 
                 <ExpandableSection
-                  title="የማረጋገጫ ዘዴ፣ ደንቦች እና ሳይንሳዊ ገደቦች"
-                  summary="በጊዜ ቅደም ተከተል የተለየ ሙከራ፣ የታሪክ ገደብ እና የስህተት ትርጓሜ"
+                  language={language}
+                  title={bi(
+                    language,
+                    'Validation Protocol, Rules & Scientific Limitations',
+                    'የማረጋገጫ ዘዴ፣ ደንቦች እና ሳይንሳዊ ገደቦች'
+                  )}
+                  summary={bi(
+                    language,
+                    'Chronological split protocol, record length gates, and error interpretation',
+                    'በጊዜ ቅደም ተከተል የተለየ ሙከራ፣ የታሪክ ገደብ እና የስህተት ትርጓሜ'
+                  )}
                 >
                   <div className="space-y-3 pt-2">
                     <p className="text-xs text-slate-600 leading-relaxed">
-                      {amDynamicSummary(val.leakageGuaranteeNote)}
+                      {txDynamicSummary(language, val.leakageGuaranteeNote)}
                     </p>
                     <PredictionExplanationPanel
-                      whatPredicted="የ1-ወር/3-ወር የዝናብ መጠን ስህተት፣ የዕለታዊ NWP ትክክለኛነት እና የድርቅ መለያ (SPI ≤ −1.0) ውጤቶች።"
-                      supportingData="Copernicus ERA5-Land ዕለታዊ የውሃ ሚዛን (2001–አሁን)፣ NASA POWER PRECTOTCORR ወርሃዊ መረጃ (1995–አሁን) እና Open-Meteo NWP ማህደር።"
-                      scientificMethod="ጥብቅ የጊዜ ቅደም ተከተል ክፍፍል (የመጀመሪያ 60% ስልጠና፣ የመጨረሻ 40% በየ12 ወሩ እየታደሰ የሚፈተሽ የሙከራ ወቅት)።"
-                      forecastPeriod={`${amMonthLabel(val.trainingWindow)} (ስልጠና) → ${amMonthLabel(val.testWindow)} (የሙከራ ወቅት)`}
-                      uncertaintyNote="የቀረቡት ውጤቶች ትክክለኛ የሙከራ ወቅት ስህተቶች ናቸው፤ በኢትዮጵያ ደጋ አካባቢዎች አካባቢያዊ ዝናብ ከወርሃዊ ድምር ይልቅ ከፍተኛ ልዩነት አለው።"
+                      language={language}
+                      whatPredicted={bi(
+                        language,
+                        '1-month and 3-month rainfall error metrics, daily operational NWP forecast verification, and drought classification accuracy (SPI ≤ −1.0).',
+                        'የ1-ወር/3-ወር የዝናብ መጠን ስህተት፣ የዕለታዊ NWP ትክክለኛነት እና የድርቅ መለያ (SPI ≤ −1.0) ውጤቶች።'
+                      )}
+                      supportingData={bi(
+                        language,
+                        'Copernicus ERA5-Land daily water balance (2001–present), NASA POWER PRECTOTCORR monthly series (1995–present), and Open-Meteo NWP archive.',
+                        'Copernicus ERA5-Land ዕለታዊ የውሃ ሚዛን (2001–አሁን)፣ NASA POWER PRECTOTCORR ወርሃዊ መረጃ (1995–አሁን) እና Open-Meteo NWP ማህደር።'
+                      )}
+                      scientificMethod={bi(
+                        language,
+                        'Strict chronological train/test split (initial 60% training, final 40% rolling 12-month walk-forward out-of-sample evaluation).',
+                        'ጥብቅ የጊዜ ቅደም ተከተል ክፍፍል (የመጀመሪያ 60% ስልጠና፣ የመጨረሻ 40% በየ12 ወሩ እየታደሰ የሚፈተሽ የሙከራ ወቅት)።'
+                      )}
+                      forecastPeriod={
+                        language === 'am'
+                          ? `${txMonthLabel('am', val.trainingWindow)} (ስልጠና) → ${txMonthLabel('am', val.testWindow)} (የሙከራ ወቅት)`
+                          : `${val.trainingWindow} (Train) → ${val.testWindow} (Test)`
+                      }
+                      uncertaintyNote={bi(
+                        language,
+                        'Metrics report genuine out-of-sample forecast errors; localized convective storms across Ethiopian highlands show higher sub-grid variance than monthly totals.',
+                        'የቀረቡት ውጤቶች ትክክለኛ የሙከራ ወቅት ስህተቶች ናቸው፤ በኢትዮጵያ ደጋ አካባቢዎች አካባቢያዊ ዝናብ ከወርሃዊ ድምር ይልቅ ከፍተኛ ልዩነት አለው።'
+                      )}
                       lastUpdated={`${(data?.retrievedAt ?? new Date().toISOString()).slice(0, 19).replace('T', ' ')} UTC`}
-                      independentPerformance={`ሁሉም MAE፣ RMSE፣ R²፣ F1 እና Brier Score ውጤቶች በ(${amMonthLabel(val.testWindow)}) ሙከራ ወቅት ብቻ የተሰሉ ናቸው።`}
+                      independentPerformance={bi(
+                        language,
+                        `All MAE, RMSE, R², F1, and Brier scores are measured strictly on the held-out test window (${val.testWindow}).`,
+                        `ሁሉም MAE፣ RMSE፣ R²፣ F1 እና Brier Score ውጤቶች በ(${txMonthLabel('am', val.testWindow)}) ሙከራ ወቅት ብቻ የተሰሉ ናቸው።`
+                      )}
                     />
                   </div>
                 </ExpandableSection>

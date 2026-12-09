@@ -3,12 +3,16 @@ import assert from 'node:assert/strict';
 import {
   assessMultiTypeDrought,
   classifyStandardizedIndex,
+  computeAridityProfile,
+  computeFao56DailyEt0Mm,
+  computeNasaSoilWetnessAnomaly,
   computeNdviAnomaly,
   computeSoilMoistureAnomaly,
   computeSPEI,
   computeSPI,
   parseModisNdviSubset,
   parseNasaPowerMonthlyPrecip,
+  parseNasaPowerWaterBalance,
   type DailyArchivePoint,
   type MonthlyPrecipPoint,
   type MonthlyWaterBalancePoint,
@@ -232,3 +236,314 @@ test('parseNasaPowerMonthlyPrecip converts mm/day into monthly total mm and skip
   assert.equal(parsed[0].month, 2);
   assert.equal(parsed[0].precipMm, 56.0);
 });
+
+test('computeFao56DailyEt0Mm computes realistic arid vs highland ET0 even when solar radiation lags', () => {
+  const semeraEt0 = computeFao56DailyEt0Mm({
+    latDeg: 11.79,
+    year: 2026,
+    month: 11,
+    tMaxC: 35.5,
+    tMinC: 21.0,
+    rhMeanPct: 32,
+    wind2mMs: 2.6,
+    solarRadMJm2Day: null, // lagged solar rad triggers Hargreaves Rs estimate
+    elevationM: 430,
+  });
+  const highlandEt0 = computeFao56DailyEt0Mm({
+    latDeg: 10.33,
+    year: 2026,
+    month: 8,
+    tMaxC: 19.5,
+    tMinC: 11.0,
+    rhMeanPct: 82,
+    wind2mMs: 1.5,
+    solarRadMJm2Day: 15.2,
+    elevationM: 2446,
+  });
+
+  assert.ok(semeraEt0 >= 5.0 && semeraEt0 <= 9.0, `Expected arid ET0 5..9 mm/day, got ${semeraEt0}`);
+  assert.ok(highlandEt0 >= 2.0 && highlandEt0 <= 4.5, `Expected highland ET0 2..4.5 mm/day, got ${highlandEt0}`);
+});
+
+test('parseNasaPowerWaterBalance merges completed daily months (Nov 2026) and skips incomplete Dec 2026', () => {
+  const monthlyPayload = {
+    properties: {
+      parameter: {
+        PRECTOTCORR: { '202610': 2.0, '202611': -999 },
+        T2M_MAX: { '202610': 33, '202611': -999 },
+        T2M_MIN: { '202610': 20, '202611': -999 },
+        RH2M: { '202610': 40, '202611': -999 },
+        WS2M: { '202610': 2.2, '202611': -999 },
+        ALLSKY_SFC_SW_DWN: { '202610': -999, '202611': -999 },
+        GWETROOT: { '202610': 0.28, '202611': -999 },
+        GWETTOP: { '202610': 0.21, '202611': -999 },
+      },
+    },
+  };
+
+  const dailyPrecip: Record<string, number> = {};
+  const dailyTmax: Record<string, number> = {};
+  const dailyTmin: Record<string, number> = {};
+  const dailyRh: Record<string, number> = {};
+  const dailyGwetRoot: Record<string, number> = {};
+  for (let d = 1; d <= 30; d++) {
+    const key = `202611${String(d).padStart(2, '0')}`;
+    dailyPrecip[key] = 0.5; // 30 * 0.5 = 15.0 mm total Nov
+    dailyTmax[key] = 34;
+    dailyTmin[key] = 20;
+    dailyRh[key] = 35;
+    dailyGwetRoot[key] = 0.22;
+  }
+  for (let d = 1; d <= 6; d++) {
+    const key = `202612${String(d).padStart(2, '0')}`;
+    dailyPrecip[key] = 0.1; // Incomplete month (< 28 days) -> must NOT appear
+    dailyTmax[key] = 34;
+    dailyTmin[key] = 19;
+    dailyRh[key] = 32;
+  }
+
+  const parsed = parseNasaPowerWaterBalance(monthlyPayload, 11.79, {
+    properties: {
+      parameter: {
+        PRECTOTCORR: dailyPrecip,
+        T2M_MAX: dailyTmax,
+        T2M_MIN: dailyTmin,
+        RH2M: dailyRh,
+        GWETROOT: dailyGwetRoot,
+      },
+    },
+  });
+
+  assert.equal(parsed.monthlyPrecip.length, 2);
+  assert.equal(parsed.monthlyPrecip[1].month, 11);
+  assert.equal(parsed.monthlyPrecip[1].precipMm, 15.0);
+  assert.equal(parsed.monthlyWater.length, 2);
+  assert.ok(parsed.monthlyWater[1].et0Mm > 100);
+  assert.equal(parsed.monthlyWetness.length, 1);
+});
+
+test('assessMultiTypeDrought flags severe/moderate drought in arid Afar/Somali conditions while preserving humid No drought controls', () => {
+  const aridWaterSeries: MonthlyWaterBalancePoint[] = [];
+  const humidWaterSeries: MonthlyWaterBalancePoint[] = [];
+  for (let y = 2001; y <= 2025; y++) {
+    for (let m = 1; m <= 12; m++) {
+      aridWaterSeries.push({
+        year: y,
+        month: m,
+        precipMm: 18,
+        et0Mm: 195,
+        balanceMm: 18 - 195,
+        soil0To7Mean: null,
+        soil7To28Mean: null,
+        validDays: 30,
+      });
+      humidWaterSeries.push({
+        year: y,
+        month: m,
+        precipMm: 120,
+        et0Mm: 100,
+        balanceMm: 20,
+        soil0To7Mean: null,
+        soil7To28Mean: null,
+        validDays: 30,
+      });
+    }
+  }
+
+  const aridAridity = computeAridityProfile(aridWaterSeries, {
+    windowDays: 60,
+    precipMm: 15.0,
+    et0Mm: 409.6,
+    balanceMm: -394.6,
+    aridityRatio: 0.037,
+    soilMoisture7To28Mean: 0.13,
+    soilMoisture0To7Mean: 0.09,
+    latestDate: '2026-12-08',
+    source: 'Open-Meteo 0.1°',
+  });
+  assert.equal(aridAridity.classification, 'Arid');
+
+  const humidAridity = computeAridityProfile(humidWaterSeries, {
+    windowDays: 60,
+    precipMm: 210,
+    et0Mm: 190,
+    balanceMm: 20,
+    aridityRatio: 1.105,
+    soilMoisture7To28Mean: 0.38,
+    soilMoisture0To7Mean: 0.36,
+    latestDate: '2026-12-08',
+    source: 'Open-Meteo 0.1°',
+  });
+  assert.equal(humidAridity.classification, 'Humid');
+
+  const neutralSpi = (timescaleMonths: 1 | 3 | 6 | 12) => ({
+    timescaleMonths,
+    available: true,
+    value: 0.1,
+    classification: 'Near normal' as const,
+    targetPeriodLabel: 'Sep–Nov 2026',
+    observedAccumulatedMm: 45,
+    baselineMeanMm: 42,
+    anomalyPct: 7,
+    sampleYears: 25,
+    referencePeriod: '2001–2025 (25 yrs)',
+    methodology: 'Gamma',
+  });
+
+  const neutralSpei = (timescaleMonths: 1 | 3 | 6 | 12) => ({
+    timescaleMonths,
+    available: true,
+    value: -0.1,
+    classification: 'Near normal' as const,
+    targetPeriodLabel: 'Sep–Nov 2026',
+    observedBalanceMm: -320,
+    baselineMeanBalanceMm: -315,
+    sampleYears: 25,
+    referencePeriod: '2001–2025 (25 yrs)',
+    methodology: 'PWM',
+  });
+
+  const aridAssessment = assessMultiTypeDrought({
+    spi1: neutralSpi(1),
+    spi3: neutralSpi(3),
+    spi6: neutralSpi(6),
+    spi12: neutralSpi(12),
+    spei1: neutralSpei(1),
+    spei3: neutralSpei(3),
+    spei6: neutralSpei(6),
+    spei12: neutralSpei(12),
+    soilRoot: {
+      available: true,
+      provider: 'NASA POWER + Open-Meteo 0.1°',
+      depthLabel: 'Root-zone (7–28 cm)',
+      currentMeanM3M3: 0.13,
+      baselineMeanM3M3: null,
+      anomalyM3M3: null,
+      anomalyPct: -12,
+      zScore: -0.5,
+      status: 'Abnormally dry soil',
+      currentWindowLabel: 'Past 14d',
+      referencePeriod: '2001–2025',
+      sampleYears: 25,
+      methodology: 'Z-Score',
+    },
+    vegetation: {
+      available: true,
+      provider: 'MODIS',
+      latestDate: '2026-11-17',
+      latestNdvi: 0.19,
+      seasonalBaselineMeanNdvi: 0.22,
+      anomalyNdvi: -0.03,
+      anomalyPct: -13.6,
+      zScore: -0.9,
+      vciPct: 28,
+      validBaselineYears: 9,
+      missingObservationsCount: 0,
+      status: 'Below seasonal normal',
+      methodology: 'MODIS',
+    },
+    aridity: aridAridity,
+    recentWindow: {
+      windowDays: 60,
+      precipMm: 15.0,
+      et0Mm: 409.6,
+      balanceMm: -394.6,
+      aridityRatio: 0.037,
+      soilMoisture7To28Mean: 0.13,
+      soilMoisture0To7Mean: 0.09,
+      latestDate: '2026-12-08',
+      source: 'Open-Meteo 0.1°',
+    },
+  });
+
+  assert.equal(aridAssessment.overall?.status, 'Severely dry');
+  assert.equal(aridAssessment.agricultural.status, 'Severely dry');
+
+  const humidAssessment = assessMultiTypeDrought({
+    spi1: neutralSpi(1),
+    spi3: neutralSpi(3),
+    spi6: neutralSpi(6),
+    spi12: neutralSpi(12),
+    spei1: neutralSpei(1),
+    spei3: neutralSpei(3),
+    spei6: neutralSpei(6),
+    spei12: neutralSpei(12),
+    soilRoot: {
+      available: true,
+      provider: 'ERA5-Land',
+      depthLabel: 'Root-zone (7–28 cm)',
+      currentMeanM3M3: 0.38,
+      baselineMeanM3M3: 0.36,
+      anomalyM3M3: 0.02,
+      anomalyPct: 5.5,
+      zScore: 0.4,
+      status: 'Normal soil moisture',
+      currentWindowLabel: 'Past 14d',
+      referencePeriod: '2001–2025',
+      sampleYears: 25,
+      methodology: 'Z-Score',
+    },
+    vegetation: {
+      available: true,
+      provider: 'MODIS',
+      latestDate: '2026-11-17',
+      latestNdvi: 0.65,
+      seasonalBaselineMeanNdvi: 0.62,
+      anomalyNdvi: 0.03,
+      anomalyPct: 4.8,
+      zScore: 0.5,
+      vciPct: 68,
+      validBaselineYears: 9,
+      missingObservationsCount: 0,
+      status: 'Normal vegetation',
+      methodology: 'MODIS',
+    },
+    aridity: humidAridity,
+    recentWindow: {
+      windowDays: 60,
+      precipMm: 210,
+      et0Mm: 190,
+      balanceMm: 20,
+      aridityRatio: 1.105,
+      soilMoisture7To28Mean: 0.38,
+      soilMoisture0To7Mean: 0.36,
+      latestDate: '2026-12-08',
+      source: 'Open-Meteo 0.1°',
+    },
+  });
+
+  assert.equal(humidAssessment.overall?.status, 'No drought');
+
+  // Verify NASA wetness anomaly produces real z-score without needing ERA5 archive
+  const wetnessHist = Array.from({ length: 15 }, (_, i) => ({
+    year: 2011 + i,
+    month: 11,
+    gwetRoot: 0.42 + ((i % 3) - 1) * 0.02,
+    gwetTop: 0.35,
+  }));
+  const allWetness = wetnessHist.flatMap((h) =>
+    Array.from({ length: 12 }, (__, mIdx) => ({
+      year: h.year,
+      month: mIdx + 1,
+      gwetRoot: mIdx + 1 === 12 && h.year === 2025 ? 0.25 : h.gwetRoot,
+      gwetTop: h.gwetTop,
+    }))
+  );
+  const nasaSoil = computeNasaSoilWetnessAnomaly(allWetness, '7-28cm', 0.13, 'Past 14d');
+  assert.equal(nasaSoil.available, true);
+  assert.equal(nasaSoil.currentMeanM3M3, 0.13);
+  assert.ok(nasaSoil.zScore !== null && nasaSoil.zScore <= -1.5);
+  assert.equal(nasaSoil.status, 'Severely dry soil');
+
+  // Verify open-water 0.000 m³/m³ mask does not fabricate 0 soil dryness
+  const lakeMaskedSoil = computeNasaSoilWetnessAnomaly(
+    allWetness.map((pt) => (pt.year === 2025 && pt.month === 12 ? { ...pt, gwetRoot: 0.42 } : pt)),
+    '7-28cm',
+    0,
+    'Past 14d'
+  );
+  assert.equal(lakeMaskedSoil.currentMeanM3M3, null);
+  assert.equal(lakeMaskedSoil.status, 'Normal soil moisture');
+});
+
+
