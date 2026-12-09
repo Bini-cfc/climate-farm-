@@ -3,6 +3,9 @@ import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
 import {
+  ChevronDown,
+  ChevronUp,
+  Info,
   Layers,
   LogIn,
   LogOut,
@@ -166,11 +169,20 @@ interface InspectionResponse {
 
 interface LeafletAgriMapProps {
   language: LanguageCode;
+  onLocationSelect?: (lat: number, lon: number, label?: string) => void;
 }
 
 type LayerId = 'rainfall' | 'droughtRisk' | 'soil' | 'vegetation' | 'crops';
 type BaseMapId = 'osm' | 'sentinel2';
 type MobilePane = 'map' | 'layers' | 'inspect';
+
+const SHORT_LAYER_NAMES: Record<LayerId, string> = {
+  rainfall: 'Rainfall',
+  droughtRisk: 'Drought Risk',
+  soil: 'Soil Properties',
+  vegetation: 'Vegetation (NDVI)',
+  crops: 'Crop Belts',
+};
 
 function provenanceDisplay(type: DataProvenanceType): { label: string; colorClass: string } {
   switch (type) {
@@ -226,7 +238,9 @@ function localBoundaryName(b: AdminBoundaryRow, lang: LanguageCode): string {
   return b.name;
 }
 
-export function LeafletAgriMap({ language }: LeafletAgriMapProps) {
+export function LeafletAgriMap({ language, onLocationSelect }: LeafletAgriMapProps) {
+  const onLocationSelectRef = useRef(onLocationSelect);
+  onLocationSelectRef.current = onLocationSelect;
   const mapContainerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<L.Map | null>(null);
   const osmLayerRef = useRef<L.TileLayer | null>(null);
@@ -254,7 +268,6 @@ export function LeafletAgriMap({ language }: LeafletAgriMapProps) {
   const [farms, setFarms] = useState<FarmLocationRow[]>([]);
 
   const [selectedRegionCode, setSelectedRegionCode] = useState<string>('');
-  const [selectedZoneCode, setSelectedZoneCode] = useState<string>('');
   const [selectedWoredaCode, setSelectedWoredaCode] = useState<string>('');
 
   const [clickedCoords, setClickedCoords] = useState<{ lat: number; lon: number }>({
@@ -264,6 +277,13 @@ export function LeafletAgriMap({ language }: LeafletAgriMapProps) {
   const [inspection, setInspection] = useState<InspectionResponse | null>(null);
   const [inspectLoading, setInspectLoading] = useState<boolean>(false);
   const [inspectError, setInspectError] = useState<string | null>(null);
+
+  // Optional progressive-disclosure toggles (hidden by default for clean readability)
+  const [showLayerSources, setShowLayerSources] = useState<boolean>(false);
+  const [showMoreMetrics, setShowMoreMetrics] = useState<boolean>(false);
+  const [showDataNotices, setShowDataNotices] = useState<boolean>(false);
+  const [showFarmsList, setShowFarmsList] = useState<boolean>(false);
+  const [showLegend, setShowLegend] = useState<boolean>(true);
 
   // Firebase Auth & Add Farm state
   const [user, setUser] = useState<User | null>(null);
@@ -420,6 +440,7 @@ export function LeafletAgriMap({ language }: LeafletAgriMapProps) {
       const lat = Math.round(e.latlng.lat * 10000) / 10000;
       const lon = Math.round(e.latlng.lng * 10000) / 10000;
       inspectPoint(lat, lon);
+      onLocationSelectRef.current?.(lat, lon);
       if (window.innerWidth < 1024) {
         setMobilePane('inspect');
       }
@@ -482,16 +503,10 @@ export function LeafletAgriMap({ language }: LeafletAgriMapProps) {
       enabledLayers.vegetation ||
       enabledLayers.crops;
 
-    const targetCode = selectedWoredaCode || selectedZoneCode || selectedRegionCode;
+    const targetCode = selectedWoredaCode || selectedRegionCode;
 
-    // Show all 14 Ethiopian regions as base polygons; overlay known zone or highlighted region
-    const polygonBoundaries = boundaries.filter((b) => {
-      if (b.level === 'region') return true;
-      if (b.level === 'zone' && (b.code === selectedZoneCode || b.parentCode === selectedRegionCode)) {
-        return true;
-      }
-      return false;
-    });
+    // Show all 14 Ethiopian regions as base polygons
+    const polygonBoundaries = boundaries.filter((b) => b.level === 'region');
 
     for (const boundary of polygonBoundaries) {
       try {
@@ -507,7 +522,6 @@ export function LeafletAgriMap({ language }: LeafletAgriMapProps) {
             weight: isHighlighted ? 2.4 : 1.1,
             fillColor,
             fillOpacity: anyPolygonIndicatorEnabled ? (isHighlighted ? 0.42 : 0.24) : 0.06,
-            dashArray: boundary.level === 'zone' ? '4 3' : undefined,
           },
         });
 
@@ -521,15 +535,9 @@ export function LeafletAgriMap({ language }: LeafletAgriMapProps) {
           const lat = Math.round(e.latlng.lat * 10000) / 10000;
           const lon = Math.round(e.latlng.lng * 10000) / 10000;
           inspectPoint(lat, lon);
-          if (boundary.level === 'region') {
-            setSelectedRegionCode(boundary.code);
-            setSelectedZoneCode('');
-            setSelectedWoredaCode('');
-          } else if (boundary.level === 'zone') {
-            setSelectedRegionCode(boundary.parentCode || '');
-            setSelectedZoneCode(boundary.code);
-            setSelectedWoredaCode('');
-          }
+          onLocationSelectRef.current?.(lat, lon, boundary.name);
+          setSelectedRegionCode(boundary.code);
+          setSelectedWoredaCode('');
         });
 
         layer.addTo(group);
@@ -560,9 +568,13 @@ export function LeafletAgriMap({ language }: LeafletAgriMapProps) {
       marker.on('click', (e: L.LeafletMouseEvent) => {
         L.DomEvent.stopPropagation(e);
         setSelectedRegionCode(town.parentCode || '');
-        setSelectedZoneCode('');
         setSelectedWoredaCode(town.code);
         inspectPoint(town.centroidLat, town.centroidLon);
+        onLocationSelectRef.current?.(
+          town.centroidLat,
+          town.centroidLon,
+          `${town.name}, ${town.regionName}`
+        );
       });
       marker.addTo(group);
     }
@@ -571,7 +583,6 @@ export function LeafletAgriMap({ language }: LeafletAgriMapProps) {
     enabledLayers,
     activeLegendLayer,
     selectedRegionCode,
-    selectedZoneCode,
     selectedWoredaCode,
     language,
     inspectPoint,
@@ -634,24 +645,16 @@ export function LeafletAgriMap({ language }: LeafletAgriMapProps) {
         .sort((a, b) => a.name.localeCompare(b.name)),
     [boundaries]
   );
-  const zones = useMemo(
-    () =>
-      boundaries.filter(
-        (b) => b.level === 'zone' && (!selectedRegionCode || b.parentCode === selectedRegionCode)
-      ),
-    [boundaries, selectedRegionCode]
-  );
   const towns = useMemo(
     () =>
       boundaries
         .filter(
           (b) =>
             (b.level === 'town' || b.level === 'woreda') &&
-            (!selectedRegionCode || b.parentCode === selectedRegionCode) &&
-            (!selectedZoneCode || b.zoneName === zones.find((z) => z.code === selectedZoneCode)?.name)
+            (!selectedRegionCode || b.parentCode === selectedRegionCode)
         )
         .sort((a, b) => a.name.localeCompare(b.name)),
-    [boundaries, selectedRegionCode, selectedZoneCode, zones]
+    [boundaries, selectedRegionCode]
   );
 
   function focusBoundary(code: string) {
@@ -668,6 +671,11 @@ export function LeafletAgriMap({ language }: LeafletAgriMapProps) {
       }
     }
     inspectPoint(target.centroidLat, target.centroidLon);
+    onLocationSelectRef.current?.(
+      target.centroidLat,
+      target.centroidLon,
+      target.level === 'town' ? `${target.name}, ${target.regionName}` : target.name
+    );
   }
 
   function toggleLayer(id: LayerId) {
@@ -732,6 +740,7 @@ export function LeafletAgriMap({ language }: LeafletAgriMapProps) {
       setFarmName('');
       setFarmNotes('');
       setShowAddFarm(false);
+      setShowFarmsList(true);
       setFarmFormMsg(
         `Saved to PostGIS (${[
           data.resolvedAdmin?.region,
@@ -772,14 +781,14 @@ export function LeafletAgriMap({ language }: LeafletAgriMapProps) {
 
   return (
     <div className="space-y-4">
-      {/* Top Action & Mobile Pane Switcher */}
+      {/* Top Action Bar */}
       <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-200">
         <div>
           <h2 className="text-xl font-semibold text-slate-900">
-            Ethiopia Agricultural Intelligence Map
+            Ethiopia Agricultural Map
           </h2>
           <p className="text-xs text-slate-500 mt-0.5">
-            OpenStreetMap · Copernicus Sentinel-2 · NASA POWER &amp; GIBS NDVI · ISRIC SoilGrids · PostGIS Spatial Store
+            Click anywhere on the map to check rainfall, drought risk, soil, and nearest town
           </p>
         </div>
 
@@ -868,23 +877,18 @@ export function LeafletAgriMap({ language }: LeafletAgriMapProps) {
       </div>
 
       {/* Main 3-Zone Geospatial Workspace */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 xl:grid-cols-[260px_minmax(0,1fr)_336px] gap-4 items-start">
-        {/* Left Panel: Region/Zone/Woreda + Toggleable Layers */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 xl:grid-cols-[248px_minmax(0,1fr)_328px] gap-4 items-start">
+        {/* Left Panel: Clean Region/Town Selector + Simple Layer Toggles */}
         <div
           className={`lg:col-span-3 xl:col-auto space-y-4 ${
             mobilePane === 'layers' ? 'block' : 'hidden lg:block'
           }`}
         >
-          {/* Cascading Administrative Boundary & Nearest Town Selector */}
+          {/* Region & Nearest Town Selector */}
           <div className="bg-white border border-slate-200 rounded-lg p-4 space-y-3">
-            <div>
-              <h3 className="text-sm font-semibold text-slate-900">
-                Ethiopian Regions &amp; Nearest Town
-              </h3>
-              <p className="text-[11px] text-slate-500 mt-0.5">
-                All 14 regions covered · Zones mostly unknown (nearest town fallback)
-              </p>
-            </div>
+            <h3 className="text-sm font-semibold text-slate-900">
+              Location Finder
+            </h3>
 
             <div>
               <label htmlFor="boundary-region" className="block text-xs font-medium text-slate-700 mb-1">
@@ -896,7 +900,6 @@ export function LeafletAgriMap({ language }: LeafletAgriMapProps) {
                 onChange={(e) => {
                   const code = e.target.value;
                   setSelectedRegionCode(code);
-                  setSelectedZoneCode('');
                   setSelectedWoredaCode('');
                   if (code) {
                     focusBoundary(code);
@@ -916,36 +919,8 @@ export function LeafletAgriMap({ language }: LeafletAgriMapProps) {
             </div>
 
             <div>
-              <label htmlFor="boundary-zone" className="block text-xs font-medium text-slate-700 mb-1">
-                Zone <span className="text-[11px] font-normal text-amber-700">(mostly unknown)</span>
-              </label>
-              <select
-                id="boundary-zone"
-                value={selectedZoneCode}
-                onChange={(e) => {
-                  const code = e.target.value;
-                  setSelectedZoneCode(code);
-                  setSelectedWoredaCode('');
-                  if (code) focusBoundary(code);
-                }}
-                className="w-full rounded-md border border-slate-200 bg-white px-2.5 py-2 text-xs text-slate-900"
-              >
-                <option value="">
-                  {zones.length > 0
-                    ? `Unknown — Nearest Town (${zones.length} known)`
-                    : 'Unknown (Nearest Town)'}
-                </option>
-                {zones.map((z) => (
-                  <option key={z.code} value={z.code}>
-                    {localBoundaryName(z, language)}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div>
               <label htmlFor="boundary-woreda" className="block text-xs font-medium text-slate-700 mb-1">
-                Nearest Town / Center ({towns.length})
+                Nearest Town ({towns.length})
               </label>
               <select
                 id="boundary-woreda"
@@ -957,7 +932,7 @@ export function LeafletAgriMap({ language }: LeafletAgriMapProps) {
                 }}
                 className="w-full rounded-md border border-slate-200 bg-white px-2.5 py-2 text-xs text-slate-900"
               >
-                <option value="">All Towns in Selection ({towns.length})</option>
+                <option value="">All Towns ({towns.length})</option>
                 {towns.map((w) => (
                   <option key={w.code} value={w.code}>
                     {localBoundaryName(w, language)} ({w.regionName.replace(' Region', '')})
@@ -969,73 +944,94 @@ export function LeafletAgriMap({ language }: LeafletAgriMapProps) {
 
           {/* Base Map & Analytical Layers Control */}
           <div className="bg-white border border-slate-200 rounded-lg p-4 space-y-3">
-            <div className="flex items-center gap-2">
-              <Layers className="w-4 h-4 text-slate-700" />
-              <h3 className="text-sm font-semibold text-slate-900">Map &amp; Indicator Layers</h3>
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Layers className="w-4 h-4 text-slate-700" />
+                <h3 className="text-sm font-semibold text-slate-900">Map Layers</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowLayerSources((prev) => !prev)}
+                aria-expanded={showLayerSources}
+                className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-600 hover:text-slate-900 px-2 py-1 rounded border border-slate-200 bg-slate-50"
+              >
+                <Info className="w-3 h-3" />
+                {showLayerSources ? 'Hide Info' : 'Layer Info'}
+              </button>
             </div>
 
             <div className="grid grid-cols-2 gap-1.5" role="group" aria-label="Base map switcher">
               <button
                 type="button"
                 onClick={() => setBaseMap('osm')}
-                className={`px-2.5 py-2 text-xs font-medium rounded-md border transition-colors ${
+                className={`px-2 py-1.5 text-[11px] font-medium rounded-md border transition-colors whitespace-nowrap ${
                   baseMap === 'osm'
                     ? 'bg-slate-900 text-white border-slate-900'
                     : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
                 }`}
               >
-                OpenStreetMap
+                OSM Map
               </button>
               <button
                 type="button"
                 onClick={() => setBaseMap('sentinel2')}
-                className={`px-2.5 py-2 text-xs font-medium rounded-md border transition-colors ${
+                className={`px-2 py-1.5 text-[11px] font-medium rounded-md border transition-colors whitespace-nowrap ${
                   baseMap === 'sentinel2'
                     ? 'bg-slate-900 text-white border-slate-900'
                     : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
                 }`}
               >
-                Sentinel-2 Satellite
+                Sentinel-2
               </button>
             </div>
 
-            <div className="pt-2 border-t border-slate-100 space-y-2.5">
+            <div className="pt-2 border-t border-slate-100 space-y-1.5">
               {layersMeta.map((layer) => {
                 const checked = enabledLayers[layer.id];
                 const prov = provenanceDisplay(layer.provenance);
+                const shortName = SHORT_LAYER_NAMES[layer.id as LayerId] ?? layer.name;
                 return (
                   <div
                     key={layer.id}
-                    className={`p-2.5 rounded-md border transition-colors ${
+                    className={`px-2.5 py-2 rounded-md border transition-colors ${
                       checked ? 'border-emerald-700/40 bg-emerald-50/30' : 'border-slate-200 bg-white'
                     }`}
                   >
-                    <div className="flex items-start justify-between gap-2">
-                      <label className="flex items-start gap-2 cursor-pointer text-xs font-semibold text-slate-900">
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="flex items-center gap-2 cursor-pointer text-xs font-medium text-slate-900 min-w-0">
                         <input
                           type="checkbox"
                           checked={checked}
                           onChange={() => toggleLayer(layer.id)}
-                          className="mt-0.5 accent-emerald-700 w-4 h-4"
+                          className="accent-emerald-700 w-3.5 h-3.5 shrink-0"
                         />
-                        <span>{layer.name}</span>
+                        <span>{shortName}</span>
                       </label>
                       <button
                         type="button"
-                        onClick={() => setActiveLegendLayer(layer.id)}
-                        className="text-[11px] font-medium text-sky-700 hover:underline shrink-0"
+                        onClick={() => {
+                          setActiveLegendLayer(layer.id);
+                          setShowLegend(true);
+                        }}
+                        className={`text-[11px] font-medium shrink-0 ${
+                          activeLegendLayer === layer.id && showLegend
+                            ? 'text-emerald-700 underline'
+                            : 'text-slate-500 hover:text-slate-900'
+                        }`}
                       >
                         Legend
                       </button>
                     </div>
-                    <div className="mt-1 pl-6 text-[11px] text-slate-500 space-y-0.5">
-                      <div>Provider: {layer.provider}</div>
-                      <div>Date: {layer.dataDate}</div>
-                      <div className="font-mono tabular-nums">
-                        Updated: {layer.lastUpdated.slice(0, 19).replace('T', ' ')}Z
+                    {showLayerSources && (
+                      <div className="mt-1.5 pl-5.5 text-[11px] text-slate-500 space-y-0.5 border-t border-slate-100 pt-1.5">
+                        <div>Provider: {layer.provider}</div>
+                        <div>Date: {layer.dataDate}</div>
+                        <div className="font-mono tabular-nums">
+                          Updated: {layer.lastUpdated.slice(0, 19).replace('T', ' ')}Z
+                        </div>
+                        <div className={`font-medium ${prov.colorClass}`}>{prov.label}</div>
                       </div>
-                      <div className={`font-medium ${prov.colorClass}`}>{prov.label}</div>
-                    </div>
+                    )}
                   </div>
                 );
               })}
@@ -1043,9 +1039,9 @@ export function LeafletAgriMap({ language }: LeafletAgriMapProps) {
           </div>
         </div>
 
-        {/* Center Viewport: Interactive Leaflet Map + Active Layer Legend */}
+        {/* Center Viewport: Interactive Leaflet Map + Compact Legend */}
         <div
-          className={`lg:col-span-5 xl:col-auto space-y-4 ${
+          className={`lg:col-span-5 xl:col-auto space-y-3 ${
             mobilePane === 'map' ? 'block' : 'hidden lg:block'
           }`}
         >
@@ -1057,7 +1053,7 @@ export function LeafletAgriMap({ language }: LeafletAgriMapProps) {
             />
             <div className="px-4 py-2.5 bg-slate-50 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
               <span className="font-mono tabular-nums">
-                Selected: {clickedCoords.lat.toFixed(4)}°N, {clickedCoords.lon.toFixed(4)}°E
+                Pin: {clickedCoords.lat.toFixed(4)}°N, {clickedCoords.lon.toFixed(4)}°E
               </span>
               <div className="flex items-center gap-3">
                 <span className="inline-flex items-center gap-1">
@@ -1076,32 +1072,57 @@ export function LeafletAgriMap({ language }: LeafletAgriMapProps) {
             </div>
           </div>
 
-          {/* Dynamic Color Legend & Units */}
-          {activeLegendMeta && (
-            <div className="bg-white border border-slate-200 rounded-lg p-4 space-y-2.5">
-              <div className="flex flex-wrap items-baseline justify-between gap-2">
-                <h3 className="text-sm font-semibold text-slate-900">
+          {/* Concise Dynamic Legend */}
+          {activeLegendMeta && showLegend && (
+            <div className="bg-white border border-slate-200 rounded-lg p-3.5 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-xs font-semibold text-slate-900">
                   Legend · {activeLegendMeta.name}
                 </h3>
-                <span className="text-xs font-mono text-slate-500">
-                  Unit: {activeLegendMeta.unit}
-                </span>
+                <div className="flex items-center gap-2.5">
+                  <span className="text-[11px] font-mono text-slate-500">
+                    {activeLegendMeta.unit}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setShowLegend(false)}
+                    className="text-[11px] font-medium text-slate-500 hover:text-slate-900"
+                  >
+                    Hide
+                  </button>
+                </div>
               </div>
-              <p className="text-xs text-slate-600">{activeLegendMeta.description}</p>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1.5">
                 {activeLegendMeta.legend.map((stop) => (
-                  <div key={stop.label} className="flex items-center gap-2 text-xs">
+                  <div key={stop.label} className="flex items-center gap-2 text-xs min-w-0">
                     <span
-                      className="w-3.5 h-3.5 rounded-xs shrink-0 border border-slate-300"
+                      className="w-3 h-3 rounded-xs shrink-0 border border-slate-300"
                       style={{ backgroundColor: stop.color }}
                     />
-                    <span className="font-medium text-slate-800">{stop.label}</span>
-                    <span className="text-slate-500 font-mono text-[11px] ml-auto">
+                    <span className="font-medium text-slate-800 truncate">{stop.label}</span>
+                    <span className="text-slate-500 font-mono text-[11px] ml-auto whitespace-nowrap shrink-0">
                       {stop.range}
                     </span>
                   </div>
                 ))}
               </div>
+              {showLayerSources && (
+                <p className="text-[11px] text-slate-500 pt-1.5 border-t border-slate-100">
+                  {activeLegendMeta.description} · Source: {activeLegendMeta.provider}
+                </p>
+              )}
+            </div>
+          )}
+
+          {activeLegendMeta && !showLegend && (
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={() => setShowLegend(true)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-slate-200 bg-white text-xs font-medium text-slate-700 hover:bg-slate-50"
+              >
+                Show Legend ({SHORT_LAYER_NAMES[activeLegendLayer]})
+              </button>
             </div>
           )}
         </div>
@@ -1238,11 +1259,11 @@ export function LeafletAgriMap({ language }: LeafletAgriMapProps) {
             </form>
           )}
 
-          {/* Point Inspection Card */}
-          <div className="bg-white border border-slate-200 rounded-lg p-4 space-y-4">
+          {/* Clean Location Summary Card + Optional Expandable Buttons */}
+          <div className="bg-white border border-slate-200 rounded-lg p-4 space-y-3.5">
             <div className="flex items-baseline justify-between gap-2 pb-2 border-b border-slate-100">
               <h3 className="text-sm font-semibold text-slate-900">
-                Location Climate &amp; Soil Inspector
+                Location Summary
               </h3>
               <span className="text-[11px] font-mono tabular-nums text-slate-500">
                 {clickedCoords.lat.toFixed(3)}°N, {clickedCoords.lon.toFixed(3)}°E
@@ -1253,7 +1274,7 @@ export function LeafletAgriMap({ language }: LeafletAgriMapProps) {
               <div className="space-y-2 animate-pulse">
                 <div className="h-4 bg-slate-100 rounded w-3/4" />
                 <div className="h-16 bg-slate-100 rounded" />
-                <div className="h-16 bg-slate-100 rounded" />
+                <div className="h-14 bg-slate-100 rounded" />
               </div>
             )}
 
@@ -1264,274 +1285,262 @@ export function LeafletAgriMap({ language }: LeafletAgriMapProps) {
             )}
 
             {!inspectLoading && inspection && (
-              <div className="space-y-4 text-xs">
-                {/* PostGIS + OSM Spatial Resolution */}
-                <div>
-                  <div className="flex items-center justify-between mb-1">
-                    <span className="font-semibold text-slate-800">Spatial Resolution (PostGIS + OSM)</span>
-                    <span className="text-[11px] font-medium text-emerald-700">
-                      All-Ethiopia Coverage
+              <div className="space-y-3 text-xs">
+                {/* Concise Place Summary */}
+                <div className="bg-slate-50 border border-slate-200 rounded-md p-3 space-y-1 text-slate-700">
+                  <div className="flex items-baseline justify-between gap-2">
+                    <span className="text-slate-500">Region</span>
+                    <strong className="text-slate-900 text-right">
+                      {inspection.resolvedAdmin?.regionName ??
+                        inspection.postgis.resolvedRegion?.name ??
+                        inspection.postgis.containingRegion?.name ??
+                        'Ethiopia'}
+                    </strong>
+                  </div>
+                  <div className="flex items-baseline justify-between gap-2">
+                    <span className="text-slate-500">Nearest Town</span>
+                    <strong className="text-slate-900 text-right">
+                      {inspection.postgis.nearestTown
+                        ? `${inspection.postgis.nearestTown.name} (${inspection.postgis.nearestTown.distance_km} km)`
+                        : inspection.resolvedAdmin?.nearestTownName ?? 'N/A'}
+                    </strong>
+                  </div>
+                  {inspection.postgis.nearestBoundary && (
+                    <div className="text-[11px] text-slate-500 pt-1.5 mt-1 border-t border-slate-200">
+                      {inspection.postgis.nearestBoundary.agro_zone} ·{' '}
+                      {inspection.postgis.nearestBoundary.elevation_m}m ·{' '}
+                      {inspection.postgis.nearestBoundary.primary_crops}
+                    </div>
+                  )}
+                </div>
+
+                {/* Essential At-a-Glance Indicators */}
+                <div className="grid grid-cols-2 gap-2 font-mono tabular-nums">
+                  <div className="bg-slate-50 border border-slate-200 rounded-md p-2.5">
+                    <span className="block text-[10px] font-sans text-slate-500">
+                      30d Temp / Rain
+                    </span>
+                    <span className="text-sm font-semibold text-slate-900">
+                      {inspection.providers.nasaPower.available
+                        ? `${inspection.providers.nasaPower.meanTempC}°C · ${inspection.providers.nasaPower.totalPrecipMm}mm`
+                        : 'N/A'}
                     </span>
                   </div>
-                  <div className="bg-slate-50 border border-slate-200 rounded p-2.5 space-y-1 text-slate-700">
-                    <div>
-                      Region:{' '}
-                      <strong>
-                        {inspection.resolvedAdmin?.regionName ??
-                          inspection.postgis.resolvedRegion?.name ??
-                          inspection.postgis.containingRegion?.name ??
-                          'Ethiopia'}
-                      </strong>
-                    </div>
-                    <div>
-                      Zone:{' '}
-                      {inspection.resolvedAdmin?.zoneStatus === 'known' ? (
-                        <strong>{inspection.resolvedAdmin.zoneDisplay}</strong>
+                  <div className="bg-slate-50 border border-slate-200 rounded-md p-2.5">
+                    <span className="block text-[10px] font-sans text-slate-500">
+                      7d Rain / ETo
+                    </span>
+                    <span className="text-sm font-semibold text-slate-900">
+                      {inspection.providers.openMeteo.available
+                        ? `${inspection.providers.openMeteo.precip7dMm} / ${inspection.providers.openMeteo.et07dMm}mm`
+                        : 'N/A'}
+                    </span>
+                  </div>
+                  <div className="bg-slate-50 border border-slate-200 rounded-md p-2.5">
+                    <span className="block text-[10px] font-sans text-slate-500">
+                      Topsoil pH (0–5 cm)
+                    </span>
+                    <span className="text-sm font-semibold text-slate-900">
+                      {inspection.providers.soilGrids.available
+                        ? inspection.providers.soilGrids.phWater ?? 'N/A'
+                        : 'Masked pixel'}
+                    </span>
+                  </div>
+                  <div className="bg-slate-50 border border-slate-200 rounded-md p-2.5">
+                    <span className="block text-[10px] font-sans text-slate-500">
+                      7d Max Temp
+                    </span>
+                    <span className="text-sm font-semibold text-slate-900">
+                      {inspection.providers.openMeteo.available
+                        ? `${inspection.providers.openMeteo.meanMaxTempC} °C`
+                        : 'N/A'}
+                    </span>
+                  </div>
+                </div>
+
+                {/* Optional Detail Toggle Buttons */}
+                <div className="flex flex-wrap gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => setShowMoreMetrics((prev) => !prev)}
+                    aria-expanded={showMoreMetrics}
+                    className="flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-md border border-slate-200 bg-white text-[11px] font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+                  >
+                    {showMoreMetrics ? (
+                      <>
+                        <ChevronUp className="w-3.5 h-3.5" />
+                        Hide Climate &amp; Soil
+                      </>
+                    ) : (
+                      <>
+                        <ChevronDown className="w-3.5 h-3.5" />
+                        More Climate &amp; Soil
+                      </>
+                    )}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setShowDataNotices((prev) => !prev)}
+                    aria-expanded={showDataNotices}
+                    className="flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-md border border-slate-200 bg-white text-[11px] font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+                  >
+                    {showDataNotices ? (
+                      <>
+                        <ChevronUp className="w-3.5 h-3.5" />
+                        Hide Sources
+                      </>
+                    ) : (
+                      <>
+                        <ChevronDown className="w-3.5 h-3.5" />
+                        Sources &amp; Notices
+                      </>
+                    )}
+                  </button>
+                </div>
+
+                {/* Optional Expanded Soil & Climate Breakdown */}
+                {showMoreMetrics && (
+                  <div className="space-y-2.5 pt-2 border-t border-slate-100">
+                    {inspection.providers.nasaPower.available && (
+                      <div className="bg-slate-50 border border-slate-200 rounded p-2.5 space-y-1">
+                        <div className="font-medium text-slate-800">NASA POWER Details</div>
+                        <div className="grid grid-cols-2 gap-1.5 font-mono tabular-nums text-[11px] text-slate-700">
+                          <div>Humidity: {inspection.providers.nasaPower.meanHumidityPct}%</div>
+                          <div>Solar: {inspection.providers.nasaPower.meanSolarWm2} MJ/m²/d</div>
+                          <div className="col-span-2 font-sans text-[10px] text-slate-500">
+                            Window: {inspection.providers.nasaPower.dataDateRange}
+                          </div>
+                        </div>
+                      </div>
+                    )}
+
+                    <div className="bg-slate-50 border border-slate-200 rounded p-2.5 space-y-1">
+                      <div className="font-medium text-slate-800">ISRIC SoilGrids (0–5 cm)</div>
+                      {inspection.providers.soilGrids.available ? (
+                        <div className="grid grid-cols-3 gap-1.5 font-mono tabular-nums text-[11px] text-slate-700">
+                          <div>Clay: {inspection.providers.soilGrids.clayPct ?? 'N/A'}%</div>
+                          <div>Sand: {inspection.providers.soilGrids.sandPct ?? 'N/A'}%</div>
+                          <div>SOC: {inspection.providers.soilGrids.socGPerKg ?? 'N/A'} g/kg</div>
+                        </div>
                       ) : (
-                        <span className="text-amber-800 font-medium">
-                          {inspection.resolvedAdmin?.zoneDisplay ??
-                            (inspection.postgis.nearestTown
-                              ? `Unknown — using nearest town (${inspection.postgis.nearestTown.name}, ${inspection.postgis.nearestTown.distance_km} km)`
-                              : 'Unknown — using nearest town')}
-                        </span>
+                        <div className="text-[11px] text-slate-500">
+                          {inspection.providers.soilGrids.error}
+                        </div>
                       )}
                     </div>
-                    <div>
-                      Nearest Town:{' '}
-                      <strong>
-                        {inspection.postgis.nearestTown
-                          ? `${inspection.postgis.nearestTown.name} (${inspection.postgis.nearestTown.distance_km} km)`
-                          : inspection.resolvedAdmin?.nearestTownName ?? 'N/A'}
-                      </strong>
-                    </div>
+
                     {(inspection.resolvedAdmin?.osmSettlement || inspection.resolvedAdmin?.osmWoreda) && (
-                      <div className="text-[11px] text-slate-600">
+                      <div className="text-[11px] text-slate-600 px-1">
                         OSM Place:{' '}
                         {[inspection.resolvedAdmin.osmSettlement, inspection.resolvedAdmin.osmWoreda]
                           .filter(Boolean)
                           .join(' · ')}
                       </div>
                     )}
-                    {inspection.postgis.nearestBoundary && (
-                      <div className="text-[11px] text-slate-500 pt-1 border-t border-slate-200">
-                        Agro-Zone: {inspection.postgis.nearestBoundary.agro_zone} ·{' '}
-                        {inspection.postgis.nearestBoundary.elevation_m}m · Ref Crops:{' '}
-                        {inspection.postgis.nearestBoundary.primary_crops}
-                      </div>
-                    )}
                   </div>
-                </div>
+                )}
 
-                {/* NASA POWER Historical Climate */}
-                <div className="pt-3 border-t border-slate-100">
-                  <div className="flex items-center justify-between mb-1">
-                    <span className="font-semibold text-slate-800">NASA POWER Historical</span>
-                    <span
-                      className={`text-[11px] font-medium ${
-                        inspection.providers.nasaPower.available
-                          ? 'text-emerald-700'
-                          : 'text-rose-700'
-                      }`}
-                    >
-                      {inspection.providers.nasaPower.available
-                        ? 'Real External Data'
-                        : 'Unavailable'}
-                    </span>
-                  </div>
-                  {inspection.providers.nasaPower.available ? (
-                    <div className="grid grid-cols-2 gap-2 font-mono tabular-nums text-slate-800 bg-slate-50 border border-slate-200 rounded p-2.5">
-                      <div>
-                        <span className="block text-[10px] font-sans text-slate-500">
-                          30d Mean Temp
+                {/* Optional Data Sources & Institutional Notices */}
+                {showDataNotices && (
+                  <div className="space-y-2 pt-2 border-t border-slate-100 text-[11px]">
+                    <div className="p-2 rounded bg-slate-50 border border-slate-200">
+                      <div className="flex justify-between font-medium text-slate-800">
+                        <span>CHIRPS Rainfall</span>
+                        <span className="text-amber-700">
+                          {inspection.providers.chirps.available ? 'Real Feed' : 'Reference Fallback'}
                         </span>
-                        {inspection.providers.nasaPower.meanTempC} °C
                       </div>
-                      <div>
-                        <span className="block text-[10px] font-sans text-slate-500">
-                          30d Total Rain
-                        </span>
-                        {inspection.providers.nasaPower.totalPrecipMm} mm
-                      </div>
-                      <div>
-                        <span className="block text-[10px] font-sans text-slate-500">
-                          Mean Humidity
-                        </span>
-                        {inspection.providers.nasaPower.meanHumidityPct}%
-                      </div>
-                      <div>
-                        <span className="block text-[10px] font-sans text-slate-500">
-                          Solar Radiation
-                        </span>
-                        {inspection.providers.nasaPower.meanSolarWm2} MJ/m²/d
-                      </div>
-                      <div className="col-span-2 font-sans text-[10px] text-slate-500 pt-1 border-t border-slate-200">
-                        {inspection.providers.nasaPower.provider} · Window:{' '}
-                        {inspection.providers.nasaPower.dataDateRange}
-                      </div>
+                      <p className="text-slate-600 mt-0.5">{inspection.providers.chirps.note}</p>
                     </div>
-                  ) : (
-                    <div className="text-slate-500">
-                      {inspection.providers.nasaPower.error || 'NASA POWER unavailable'}
-                    </div>
-                  )}
-                </div>
 
-                {/* Open-Meteo Live 7-Day */}
-                <div className="pt-3 border-t border-slate-100">
-                  <div className="flex items-center justify-between mb-1">
-                    <span className="font-semibold text-slate-800">Open-Meteo 7-Day Forecast</span>
-                    <span
-                      className={`text-[11px] font-medium ${
-                        inspection.providers.openMeteo.available
-                          ? 'text-emerald-700'
-                          : 'text-rose-700'
-                      }`}
-                    >
-                      {inspection.providers.openMeteo.available
-                        ? 'Real External Data'
-                        : 'Unavailable'}
-                    </span>
-                  </div>
-                  {inspection.providers.openMeteo.available && (
-                    <div className="grid grid-cols-3 gap-2 font-mono tabular-nums text-slate-800 bg-slate-50 border border-slate-200 rounded p-2.5">
-                      <div>
-                        <span className="block text-[10px] font-sans text-slate-500">7d Rain</span>
-                        {inspection.providers.openMeteo.precip7dMm} mm
-                      </div>
-                      <div>
-                        <span className="block text-[10px] font-sans text-slate-500">7d ETo</span>
-                        {inspection.providers.openMeteo.et07dMm} mm
-                      </div>
-                      <div>
-                        <span className="block text-[10px] font-sans text-slate-500">Max T</span>
-                        {inspection.providers.openMeteo.meanMaxTempC} °C
-                      </div>
-                    </div>
-                  )}
-                </div>
-
-                {/* ISRIC SoilGrids v2.0 */}
-                <div className="pt-3 border-t border-slate-100">
-                  <div className="flex items-center justify-between mb-1">
-                    <span className="font-semibold text-slate-800">ISRIC SoilGrids (0–5 cm)</span>
-                    <span
-                      className={`text-[11px] font-medium ${
-                        inspection.providers.soilGrids.available
-                          ? 'text-emerald-700'
-                          : 'text-amber-700'
-                      }`}
-                    >
-                      {inspection.providers.soilGrids.available
-                        ? 'Real External Data'
-                        : 'Pixel Masked / Unavailable'}
-                    </span>
-                  </div>
-                  {inspection.providers.soilGrids.available ? (
-                    <div className="grid grid-cols-2 gap-2 font-mono tabular-nums text-slate-800 bg-slate-50 border border-slate-200 rounded p-2.5">
-                      <div>
-                        <span className="block text-[10px] font-sans text-slate-500">
-                          Topsoil pH (H2O)
+                    <div className="p-2 rounded bg-slate-50 border border-slate-200">
+                      <div className="flex justify-between font-medium text-slate-800">
+                        <span>Ethiopian Meteorological Inst.</span>
+                        <span
+                          className={
+                            inspection.providers.emi.available ? 'text-emerald-700' : 'text-rose-700'
+                          }
+                        >
+                          {inspection.providers.emi.available ? 'Authorized' : 'Auth Required'}
                         </span>
-                        {inspection.providers.soilGrids.phWater ?? 'N/A'}
                       </div>
-                      <div>
-                        <span className="block text-[10px] font-sans text-slate-500">
-                          Organic Carbon
-                        </span>
-                        {inspection.providers.soilGrids.socGPerKg ?? 'N/A'} g/kg
-                      </div>
-                      <div>
-                        <span className="block text-[10px] font-sans text-slate-500">Clay %</span>
-                        {inspection.providers.soilGrids.clayPct ?? 'N/A'}%
-                      </div>
-                      <div>
-                        <span className="block text-[10px] font-sans text-slate-500">Sand %</span>
-                        {inspection.providers.soilGrids.sandPct ?? 'N/A'}%
-                      </div>
+                      <p className="text-slate-600 mt-0.5">{inspection.providers.emi.note}</p>
                     </div>
-                  ) : (
-                    <div className="text-[11px] text-slate-500">
-                      {inspection.providers.soilGrids.error}
-                    </div>
-                  )}
-                </div>
-
-                {/* Explicit CHIRPS & EMI Authorization / Provenance Notice */}
-                <div className="pt-3 border-t border-slate-100 space-y-2 text-[11px]">
-                  <div className="p-2 rounded bg-slate-50 border border-slate-200">
-                    <div className="flex justify-between font-medium text-slate-800">
-                      <span>CHIRPS Rainfall Status</span>
-                      <span className="text-amber-700">
-                        {inspection.providers.chirps.available ? 'Real Feed' : 'Reference Fallback'}
-                      </span>
-                    </div>
-                    <p className="text-slate-600 mt-0.5">{inspection.providers.chirps.note}</p>
                   </div>
-
-                  <div className="p-2 rounded bg-slate-50 border border-slate-200">
-                    <div className="flex justify-between font-medium text-slate-800">
-                      <span>Ethiopian Meteorological Institute (EMI)</span>
-                      <span
-                        className={
-                          inspection.providers.emi.available ? 'text-emerald-700' : 'text-rose-700'
-                        }
-                      >
-                        {inspection.providers.emi.available
-                          ? 'Authorized Feed'
-                          : 'Credentials Required'}
-                      </span>
-                    </div>
-                    <p className="text-slate-600 mt-0.5">{inspection.providers.emi.note}</p>
-                  </div>
-                </div>
+                )}
               </div>
             )}
           </div>
 
-          {/* Saved & Demonstration Farm Locations List */}
-          <div className="bg-white border border-slate-200 rounded-lg p-4 space-y-2.5">
-            <h3 className="text-sm font-semibold text-slate-900">
-              Farm Locations ({farms.length})
-            </h3>
-            <div className="divide-y divide-slate-100 max-h-60 overflow-y-auto">
-              {farms.map((farm) => (
-                <div
-                  key={farm.id}
-                  className="py-2 flex items-start justify-between gap-2 text-xs"
-                >
-                  <button
-                    type="button"
-                    onClick={() => {
-                      mapRef.current?.setView([farm.lat, farm.lon], 11);
-                      inspectPoint(farm.lat, farm.lon);
-                    }}
-                    className="text-left min-w-0 flex-1 hover:text-emerald-700"
+          {/* Collapsible Saved & Demonstration Farm Locations List */}
+          <div className="bg-white border border-slate-200 rounded-lg p-3.5">
+            <button
+              type="button"
+              onClick={() => setShowFarmsList((prev) => !prev)}
+              aria-expanded={showFarmsList}
+              className="w-full flex items-center justify-between gap-2 text-left"
+            >
+              <span className="text-xs font-semibold text-slate-900">
+                Farm Locations ({farms.length})
+              </span>
+              <span className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-600">
+                {showFarmsList ? (
+                  <>
+                    Hide <ChevronUp className="w-3.5 h-3.5" />
+                  </>
+                ) : (
+                  <>
+                    Show <ChevronDown className="w-3.5 h-3.5" />
+                  </>
+                )}
+              </span>
+            </button>
+
+            {showFarmsList && (
+              <div className="divide-y divide-slate-100 max-h-60 overflow-y-auto mt-2.5 pt-2 border-t border-slate-100">
+                {farms.map((farm) => (
+                  <div
+                    key={farm.id}
+                    className="py-2 flex items-start justify-between gap-2 text-xs"
                   >
-                    <div className="font-medium text-slate-900 truncate">{farm.name}</div>
-                    <div className="text-[11px] text-slate-500">
-                      {farm.crop} · {farm.hectares} ha ·{' '}
-                      <span
-                        className={
-                          farm.is_demonstration ? 'text-amber-700 font-medium' : 'text-emerald-700 font-medium'
-                        }
-                      >
-                        {farm.is_demonstration ? 'Demo Plot' : 'Saved Farm'}
-                      </span>
-                    </div>
-                  </button>
-                  {!farm.is_demonstration && user && farm.owner_uid === user.uid && (
                     <button
                       type="button"
-                      onClick={() => handleDeleteFarm(farm.id)}
-                      aria-label={`Delete ${farm.name}`}
-                      className="p-1 text-slate-400 hover:text-rose-700 shrink-0"
+                      onClick={() => {
+                        mapRef.current?.setView([farm.lat, farm.lon], 11);
+                        inspectPoint(farm.lat, farm.lon);
+                        onLocationSelectRef.current?.(farm.lat, farm.lon, farm.name);
+                      }}
+                      className="text-left min-w-0 flex-1 hover:text-emerald-700"
                     >
-                      <Trash2 className="w-3.5 h-3.5" />
+                      <div className="font-medium text-slate-900 truncate">{farm.name}</div>
+                      <div className="text-[11px] text-slate-500">
+                        {farm.crop} · {farm.hectares} ha ·{' '}
+                        <span
+                          className={
+                            farm.is_demonstration
+                              ? 'text-amber-700 font-medium'
+                              : 'text-emerald-700 font-medium'
+                          }
+                        >
+                          {farm.is_demonstration ? 'Demo Plot' : 'Saved Farm'}
+                        </span>
+                      </div>
                     </button>
-                  )}
-                </div>
-              ))}
-            </div>
+                    {!farm.is_demonstration && user && farm.owner_uid === user.uid && (
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteFarm(farm.id)}
+                        aria-label={`Delete ${farm.name}`}
+                        className="p-1 text-slate-400 hover:text-rose-700 shrink-0"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         </div>
       </div>

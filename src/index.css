@@ -9,8 +9,15 @@
   html {
     font-family: var(--font-sans);
     -webkit-font-smoothing: antialiased;
-    color: #0f172a;
-    background-color: #f8fafc;
+    color: #252b27;
+    background-color: #f7f8f3;
+    scroll-behavior: smooth;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    html {
+      scroll-behavior: auto;
+    }
   }
 
   .tabular-nums {

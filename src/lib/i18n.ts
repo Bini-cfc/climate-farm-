@@ -7,16 +7,18 @@ export interface LanguageOption {
 }
 
 export const LANGUAGES: LanguageOption[] = [
-  { code: 'en', nativeLabel: 'English', shortLabel: 'EN' },
   { code: 'am', nativeLabel: 'አማርኛ', shortLabel: 'አማ' },
-  { code: 'om', nativeLabel: 'Afaan Oromo', shortLabel: 'ORO' },
-  { code: 'ti', nativeLabel: 'ትግርኛ', shortLabel: 'ትግ' },
 ];
 
 export interface TranslationBundle {
   brandName: string;
   tagline: string;
   navMap: string;
+  navRainfall: string;
+  navDrought: string;
+  navOutlook: string;
+  navValidation: string;
+  navMethodology: string;
   navClimate: string;
   navAdvisor: string;
   navPathology: string;
@@ -123,7 +125,12 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationBundle> = {
   en: {
     brandName: 'ClimateFarm AI',
     tagline: 'Smarter Climate. Smarter Farming.',
-    navMap: 'Geo-Spatial Map',
+    navMap: 'Overview',
+    navRainfall: 'Rainfall',
+    navDrought: 'Drought',
+    navOutlook: 'Drought Outlook',
+    navValidation: 'Validation',
+    navMethodology: 'Methodology & Docs',
     navClimate: 'Climate Intelligence',
     navAdvisor: 'Crop Decision Engine',
     navPathology: 'Crop Pathology Lab',
@@ -243,9 +250,14 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationBundle> = {
     askExtensionBtn: 'Ask Advisor',
   },
   am: {
-    brandName: 'ClimateFarm AI',
+    brandName: 'ክላይሜትፋርም AI',
     tagline: 'ብልህ የአየር ንብረት። ብልህ ግብርና።',
-    navMap: 'የኢትዮጵያ የግብርና ካርታ',
+    navMap: 'አጠቃላይ እይታ',
+    navRainfall: 'ዝናብ',
+    navDrought: 'ድርቅ',
+    navOutlook: 'የድርቅ አዝማሚያ ትንበያ',
+    navValidation: 'ማረጋገጫ',
+    navMethodology: 'ዘዴ እና ማብራሪያ',
     navClimate: 'የአየር ንብረት መረጃ',
     navAdvisor: 'የሰብል ውሳኔ ሞተር',
     navPathology: 'የሰብል በሽታ ምርመራ',
@@ -367,7 +379,12 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationBundle> = {
   om: {
     brandName: 'ClimateFarm AI',
     tagline: 'Haala Qilleensaa Qaroo. Qonna Qaroo.',
-    navMap: 'Kaartaa Qonnaa Itoophiyaa',
+    navMap: 'Ilaalcha Waliigalaa',
+    navRainfall: 'Rooba',
+    navDrought: 'Hongee',
+    navOutlook: 'Tilmaama Hongee',
+    navValidation: 'Mirkaneessa',
+    navMethodology: 'Mala fi Qorannoo',
     navClimate: 'Odeeffannoo Qilleensaa',
     navAdvisor: 'Murtii Midhaanii',
     navPathology: 'Qorannoo Dhukkuba Midhaanii',
@@ -489,7 +506,12 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationBundle> = {
   ti: {
     brandName: 'ClimateFarm AI',
     tagline: 'ብልሒ ዘለዎ ክሊማ። ብልሒ ዘለዎ ሕርሻ።',
-    navMap: 'ካርታ ሕርሻ ኢትዮጵያ',
+    navMap: 'ሓፈሻዊ ትዕዝብቲ',
+    navRainfall: 'ዝናብ',
+    navDrought: 'ድርቂ',
+    navOutlook: 'ትንቢት ኣንፈት ድርቂ',
+    navValidation: 'መረጋገጺ',
+    navMethodology: 'ኣገባብን ሰነዳትን',
     navClimate: 'ሓበሬታ ክሊማ',
     navAdvisor: 'ውሳነ ዘርእን ኣዝርእትን',
     navPathology: 'ምርመራ ሕማም ተኽሊ',

@@ -1,413 +1,338 @@
 import { useCallback, useEffect, useState } from 'react';
-import {
-  Activity,
-  CloudRain,
-  Download,
-  Map as MapIcon,
-  Menu,
-  Microscope,
-  Sprout,
-  X,
-} from 'lucide-react';
+import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
+import { Download, Menu, Sprout, X } from 'lucide-react';
 import {
   ETHIOPIA_REGIONS,
   buildBaselineWeatherSeries,
-  computeWaterBalanceSummary,
-  getEthiopianSeason,
-  type CropId,
   type DailyWeatherPoint,
-  type EthiopianSeason,
   type LanguageCode,
-  type SoilTypeId,
-  type WaterBalanceSummary,
 } from './lib/agronomy';
-import { LANGUAGES, TRANSLATIONS } from './lib/i18n';
-import { ClimateDashboard } from './components/ClimateDashboard';
-import { CropAdvisor } from './components/CropAdvisor';
-import { PathologyLab } from './components/PathologyLab';
-import { SeasonalSimulator, type FarmPlotRecord } from './components/SeasonalSimulator';
-import { LeafletAgriMap } from './components/LeafletAgriMap';
+import {
+  buildAppUrl,
+  parseAppRoute,
+  type AppViewMode,
+  type WorkspaceTab,
+} from './lib/appRoutes';
+import { auth, googleAuthProvider } from './lib/firebase';
+import { TRANSLATIONS } from './lib/i18n';
+import { DroughtView } from './components/DroughtView';
+import { LandingPage } from './components/LandingPage';
+import { OverviewView } from './components/OverviewView';
+import { RainfallForecastView } from './components/RainfallForecastView';
+import { ScientificValidationView } from './components/ScientificValidationView';
+import type {
+  SharedLocationState,
+  SpatialBoundaryOption,
+} from './components/SharedLocationBar';
 
-type WorkspaceTab = 'map' | 'climate' | 'advisor' | 'pathology' | 'simulator';
+const DEFAULT_SHARED_LOCATION: SharedLocationState = {
+  lat: 10.32,
+  lon: 37.76,
+  regionCode: 'ET-AMH',
+  zoneCode: '',
+  woredaCode: 'ET-TOWN-DM',
+  label: 'ደብረ ማርቆስ፣ አማራ ክልል',
+};
 
 export default function App() {
-  const [activeTab, setActiveTab] = useState<WorkspaceTab>('map');
-  const [language, setLanguage] = useState<LanguageCode>('en');
-  const [regionId, setRegionId] = useState<string>('debre-markos');
+  const initialRoute =
+    typeof window !== 'undefined'
+      ? parseAppRoute(window.location.pathname, window.location.search)
+      : { mode: 'landing' as AppViewMode, tab: 'overview' as WorkspaceTab };
+
+  const [viewMode, setViewMode] = useState<AppViewMode>(initialRoute.mode);
+  const [activeTab, setActiveTab] = useState<WorkspaceTab>(initialRoute.tab);
+  const language: LanguageCode = 'am';
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
 
-  const region =
-    ETHIOPIA_REGIONS.find((r) => r.id === regionId) ?? ETHIOPIA_REGIONS[0];
-  const t = TRANSLATIONS[language];
+  const [user, setUser] = useState<User | null>(null);
+  const [authError, setAuthError] = useState<string | null>(null);
+
+  const [boundaries, setBoundaries] = useState<SpatialBoundaryOption[]>([]);
+  const [sharedLocation, setSharedLocation] = useState<SharedLocationState>(
+    DEFAULT_SHARED_LOCATION
+  );
+
+  const region = ETHIOPIA_REGIONS[0];
+  const t = TRANSLATIONS.am;
 
   const [daily, setDaily] = useState<DailyWeatherPoint[]>(() =>
     buildBaselineWeatherSeries(region)
   );
-  const [summary, setSummary] = useState<WaterBalanceSummary>(() =>
-    computeWaterBalanceSummary(buildBaselineWeatherSeries(region))
-  );
-  const [season, setSeason] = useState<{ season: EthiopianSeason; monthsLabel: string }>(
-    () => getEthiopianSeason(new Date())
-  );
-  const [source, setSource] = useState<'open-meteo-live' | 'climatology-baseline'>(
-    'climatology-baseline'
-  );
-  const [notice, setNotice] = useState<string | null>(null);
-  const [loadingTelemetry, setLoadingTelemetry] = useState<boolean>(true);
-  const [plots, setPlots] = useState<FarmPlotRecord[]>([]);
 
-  const loadTelemetry = useCallback(async (targetRegionId: string) => {
-    setLoadingTelemetry(true);
-    try {
-      const res = await fetch(
-        `/api/climate/live?regionId=${encodeURIComponent(targetRegionId)}`
-      );
-      if (!res.ok) {
-        throw new Error(`Telemetry HTTP ${res.status}`);
-      }
-      const data = await res.json();
-      setDaily(data.daily);
-      setSummary(data.summary);
-      setSeason(data.season);
-      setSource(data.source);
-      setNotice(data.notice ?? null);
-    } catch {
-      const fallbackRegion =
-        ETHIOPIA_REGIONS.find((r) => r.id === targetRegionId) ?? ETHIOPIA_REGIONS[0];
-      const fallbackDaily = buildBaselineWeatherSeries(fallbackRegion);
-      setDaily(fallbackDaily);
-      setSummary(computeWaterBalanceSummary(fallbackDaily));
-      setSource('climatology-baseline');
-      setNotice('Live weather connection interrupted; showing regional baseline.');
-    } finally {
-      setLoadingTelemetry(false);
-    }
-  }, []);
-
-  const loadPlots = useCallback(async () => {
-    try {
-      const res = await fetch('/api/plots');
-      if (res.ok) {
-        const data = await res.json();
-        setPlots(data.plots ?? []);
-      }
-    } catch {
-      // Keep existing list on transient error
-    }
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, (currentUser) => {
+      setUser(currentUser);
+    });
+    return () => unsub();
   }, []);
 
   useEffect(() => {
-    loadTelemetry(regionId);
-  }, [regionId, loadTelemetry]);
+    const onPopState = () => {
+      const next = parseAppRoute(window.location.pathname, window.location.search);
+      setViewMode(next.mode);
+      setActiveTab(next.tab);
+      setMobileNavOpen(false);
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
+  const navigateApp = useCallback(
+    (nextMode: AppViewMode, nextTab: WorkspaceTab = 'overview') => {
+      setViewMode(nextMode);
+      setActiveTab(nextTab);
+      setMobileNavOpen(false);
+      if (typeof window !== 'undefined') {
+        const nextUrl = buildAppUrl(nextMode, nextTab);
+        if (window.location.pathname + window.location.search !== nextUrl) {
+          window.history.pushState(null, '', nextUrl);
+        }
+        window.scrollTo({ top: 0, behavior: 'auto' });
+      }
+    },
+    []
+  );
+
+  const handleSignIn = useCallback(async () => {
+    setAuthError(null);
+    try {
+      await signInWithPopup(auth, googleAuthProvider);
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : 'በGoogle መግባት አልተሳካም');
+    }
+  }, []);
+
+  const handleSignOut = useCallback(async () => {
+    setAuthError(null);
+    await signOut(auth);
+  }, []);
 
   useEffect(() => {
-    loadPlots();
-  }, [loadPlots]);
+    if (viewMode !== 'dashboard') return;
+    let mounted = true;
+    fetch('/api/spatial/boundaries')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (mounted && data?.boundaries) {
+          setBoundaries(data.boundaries as SpatialBoundaryOption[]);
+        }
+      })
+      .catch(() => {
+        // Non-fatal
+      });
+    return () => {
+      mounted = false;
+    };
+  }, [viewMode]);
 
-  async function handleSavePlot(payload: {
-    regionId: string;
-    regionName: string;
-    cropId: CropId;
-    soilId: SoilTypeId;
-    hectares: number;
-    suitabilityScore: number;
-    suitabilityRating: string;
-    projectedYieldTonsPerHa: number;
-    notes: string;
-  }) {
-    const res = await fetch('/api/plots', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-    });
-    if (res.ok) {
+  const loadTelemetry = useCallback(async () => {
+    if (viewMode !== 'dashboard') return;
+    try {
+      const res = await fetch(`/api/climate/live?regionId=${encodeURIComponent(region.id)}`);
+      if (!res.ok) throw new Error(`Telemetry HTTP ${res.status}`);
       const data = await res.json();
-      setPlots(data.plots ?? []);
+      if (data.daily) setDaily(data.daily);
+    } catch {
+      setDaily(buildBaselineWeatherSeries(region));
     }
-  }
+  }, [region, viewMode]);
 
-  async function handleDeletePlot(id: string) {
-    const res = await fetch(`/api/plots/${encodeURIComponent(id)}`, {
-      method: 'DELETE',
-    });
-    if (res.ok) {
-      const data = await res.json();
-      setPlots(data.plots ?? []);
-    }
-  }
+  useEffect(() => {
+    loadTelemetry();
+  }, [loadTelemetry]);
 
   function handleExportCsv() {
     const headers = [
-      'Date',
-      'Station',
-      'Elevation_m',
-      'Temp_Max_C',
-      'Temp_Min_C',
-      'Precipitation_mm',
-      'ETo_mm',
-      'Humidity_pct',
+      'ቀን',
+      'ቦታ',
+      'ኬክሮስ',
+      'ኬንትሮስ',
+      'ከፍተኛ_ሙቀት_C',
+      'ዝቅተኛ_ሙቀት_C',
+      'ዝናብ_ሚሜ',
+      'ትነት_ሚሜ',
+      'እርጥበት_pct',
     ];
     const rows = daily.map((d) => [
       d.date,
-      region.name,
-      region.elevationM,
+      `"${sharedLocation.label.replace(/"/g, '""')}"`,
+      sharedLocation.lat.toFixed(4),
+      sharedLocation.lon.toFixed(4),
       d.tempMaxC,
       d.tempMinC,
       d.precipitationMm,
       d.et0Mm,
       d.humidityPct,
     ]);
-    const csv = [headers.join(','), ...rows.map((r) => r.join(','))].join('\n');
+    const csv = '\uFEFF' + [headers.join(','), ...rows.map((r) => r.join(','))].join('\n');
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    link.setAttribute('download', `climatefarm_${region.id}_7day_telemetry.csv`);
+    link.setAttribute('download', `climatefarm_${sharedLocation.lat.toFixed(2)}_${sharedLocation.lon.toFixed(2)}.csv`);
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
     URL.revokeObjectURL(url);
   }
 
-  const navItems: { id: WorkspaceTab; label: string; icon: typeof CloudRain }[] = [
-    { id: 'map', label: t.navMap, icon: MapIcon },
-    { id: 'climate', label: t.navClimate, icon: CloudRain },
-    { id: 'advisor', label: t.navAdvisor, icon: Sprout },
-    { id: 'pathology', label: t.navPathology, icon: Microscope },
-    { id: 'simulator', label: t.navSimulator, icon: Activity },
+  if (viewMode === 'landing') {
+    return (
+      <LandingPage
+        user={user}
+        authError={authError}
+        onSignIn={handleSignIn}
+        onSignOut={handleSignOut}
+        onEnterDashboard={(tab = 'overview') => navigateApp('dashboard', tab)}
+      />
+    );
+  }
+
+  const navItems: { id: WorkspaceTab; label: string }[] = [
+    { id: 'overview', label: t.navMap },
+    { id: 'rainfall', label: t.navRainfall },
+    { id: 'drought', label: t.navDrought },
+    { id: 'validation', label: t.navValidation },
   ];
 
-  const activeNavLabel = navItems.find((n) => n.id === activeTab)?.label ?? t.navMap;
-
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col lg:flex-row">
-      {/* Desktop Sidebar */}
-      <aside className="hidden lg:flex lg:flex-col lg:w-64 lg:shrink-0 bg-white border-r border-slate-200 p-5 justify-between">
-        <div className="space-y-6">
-          <div>
-            <div className="text-lg font-bold tracking-tight text-slate-900">
-              {t.brandName}
-            </div>
-            <p className="text-xs text-slate-500 mt-0.5">{t.tagline}</p>
-          </div>
-
-          <nav className="space-y-1" aria-label="Primary workspace navigation">
-            {navItems.map((item) => {
-              const Icon = item.icon;
-              const active = activeTab === item.id;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => setActiveTab(item.id)}
-                  className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-md text-sm font-medium transition-colors text-left ${
-                    active
-                      ? 'bg-emerald-700 text-white'
-                      : 'text-slate-700 hover:bg-slate-100 hover:text-slate-900'
-                  }`}
-                >
-                  <Icon className="w-4 h-4 shrink-0" />
-                  <span className="truncate">{item.label}</span>
-                </button>
-              );
-            })}
-          </nav>
-
-          {/* Station Selector */}
-          <div className="pt-4 border-t border-slate-200">
-            <label
-              htmlFor="sidebar-region"
-              className="block text-xs font-medium text-slate-500 mb-1.5"
-            >
-              {t.regionLabel}
-            </label>
-            <select
-              id="sidebar-region"
-              value={regionId}
-              onChange={(e) => setRegionId(e.target.value)}
-              className="w-full rounded-md border border-slate-200 bg-white px-2.5 py-2 text-xs font-medium text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-700/20 focus:border-emerald-700"
-            >
-              {ETHIOPIA_REGIONS.map((r) => (
-                <option key={r.id} value={r.id}>
-                  {r.localNames[language]} ({r.elevationM}m)
-                </option>
-              ))}
-            </select>
-          </div>
-        </div>
-
-        {/* Language Switcher */}
-        <div className="pt-4 border-t border-slate-200">
-          <div className="text-xs font-medium text-slate-500 mb-2">
-            {t.languageLabel}
-          </div>
-          <div className="grid grid-cols-2 gap-1.5" role="group" aria-label="Language selection">
-            {LANGUAGES.map((lang) => {
-              const isSelected = language === lang.code;
-              return (
-                <button
-                  key={lang.code}
-                  type="button"
-                  onClick={() => setLanguage(lang.code)}
-                  className={`px-2.5 py-1.5 text-xs font-medium rounded-md border transition-colors whitespace-nowrap ${
-                    isSelected
-                      ? 'bg-slate-900 text-white border-slate-900'
-                      : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
-                  }`}
-                >
-                  {lang.nativeLabel}
-                </button>
-              );
-            })}
-          </div>
-        </div>
-      </aside>
-
-      {/* Main Content Area */}
-      <div className="flex-1 flex flex-col min-w-0">
-        {/* Clean Single-Row Top Bar */}
-        <header className="bg-white border-b border-slate-200 px-4 sm:px-6 py-3 flex items-center justify-between gap-4">
-          <div className="flex items-center gap-3 min-w-0">
+    <div className="min-h-screen bg-white text-slate-900 flex flex-col">
+      {/* Minimal Clean Top Bar (Amharic Only) */}
+      <header className="sticky top-0 z-30 bg-white border-b border-slate-200">
+        <div className="max-w-[1280px] mx-auto px-4 sm:px-6 h-14 flex items-center justify-between gap-4">
+          <div className="flex items-center gap-6 min-w-0">
             <button
               type="button"
-              onClick={() => setMobileNavOpen((prev) => !prev)}
-              aria-label="Toggle navigation menu"
-              className="lg:hidden p-2 rounded-md border border-slate-200 text-slate-700 hover:bg-slate-50"
+              onClick={() => navigateApp('landing')}
+              aria-label="ክላይሜትፋርም AI — ወደ መነሻ ገጽ"
+              className="flex items-center gap-2 text-left shrink-0"
             >
-              {mobileNavOpen ? <X className="w-4 h-4" /> : <Menu className="w-4 h-4" />}
-            </button>
-            <div className="flex items-center gap-2 text-sm min-w-0">
-              <span className="lg:hidden font-bold text-slate-900 whitespace-nowrap">
+              <span className="w-7 h-7 rounded bg-emerald-800 text-white inline-flex items-center justify-center">
+                <Sprout className="w-4 h-4" />
+              </span>
+              <span className="text-sm font-semibold tracking-tight text-slate-900 whitespace-nowrap">
                 {t.brandName}
               </span>
-              <span className="lg:hidden text-slate-300">/</span>
-              <span className="font-medium text-slate-900 truncate">{activeNavLabel}</span>
-              <span className="hidden sm:inline text-slate-300">/</span>
-              <span className="hidden sm:inline text-xs font-mono text-slate-500 whitespace-nowrap">
-                {region.localNames[language]} · {region.elevationM}m
-              </span>
-            </div>
+            </button>
+
+            <nav className="hidden md:flex items-center gap-1" aria-label="ዋና ማውጫ">
+              {navItems.map((item) => {
+                const active = activeTab === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => navigateApp('dashboard', item.id)}
+                    aria-current={active ? 'page' : undefined}
+                    className={`px-3 py-4 text-sm border-b-2 transition-colors whitespace-nowrap ${
+                      active
+                        ? 'border-emerald-700 text-emerald-950 font-medium'
+                        : 'border-transparent text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    {item.label}
+                  </button>
+                );
+              })}
+            </nav>
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
-            {/* Compact Mobile Language Switch */}
-            <select
-              aria-label={t.languageLabel}
-              value={language}
-              onChange={(e) => setLanguage(e.target.value as LanguageCode)}
-              className="lg:hidden rounded-md border border-slate-200 bg-white px-2 py-1.5 text-xs font-medium text-slate-800"
-            >
-              {LANGUAGES.map((lang) => (
-                <option key={lang.code} value={lang.code}>
-                  {lang.shortLabel}
-                </option>
-              ))}
-            </select>
-
             <button
               type="button"
               onClick={handleExportCsv}
               aria-label={t.exportCsv}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-emerald-700 rounded-md hover:bg-emerald-800 transition-colors whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded bg-emerald-800 text-white text-xs font-medium hover:bg-emerald-900 transition-colors whitespace-nowrap"
             >
               <Download className="w-3.5 h-3.5" />
               <span className="hidden sm:inline">{t.exportCsv}</span>
             </button>
-          </div>
-        </header>
 
-        {/* Mobile Drawer Navigation */}
+            <button
+              type="button"
+              onClick={() => setMobileNavOpen((prev) => !prev)}
+              aria-label="የማውጫ ዝርዝር ክፈት ወይም ዝጋ"
+              aria-expanded={mobileNavOpen}
+              className="md:hidden p-1.5 rounded border border-slate-200 text-slate-700 hover:bg-slate-50"
+            >
+              {mobileNavOpen ? <X className="w-4 h-4" /> : <Menu className="w-4 h-4" />}
+            </button>
+          </div>
+        </div>
+
+        {/* Mobile Drawer */}
         {mobileNavOpen && (
-          <div className="lg:hidden bg-white border-b border-slate-200 px-4 py-3 space-y-2">
-            <div className="grid grid-cols-2 gap-1.5">
+          <div className="md:hidden border-t border-slate-100 bg-white px-4 py-3 space-y-2">
+            <nav className="grid grid-cols-2 gap-1.5" aria-label="የሞባይል ማውጫ">
               {navItems.map((item) => {
-                const Icon = item.icon;
                 const active = activeTab === item.id;
                 return (
                   <button
                     key={item.id}
                     type="button"
                     onClick={() => {
-                      setActiveTab(item.id);
+                      navigateApp('dashboard', item.id);
                       setMobileNavOpen(false);
                     }}
-                    className={`flex items-center gap-2 px-3 py-2 rounded-md text-xs font-medium ${
+                    className={`px-3 py-2 rounded text-xs font-medium text-left ${
                       active
-                        ? 'bg-emerald-700 text-white'
-                        : 'bg-slate-50 text-slate-700 border border-slate-200'
+                        ? 'bg-emerald-800 text-white'
+                        : 'border border-slate-200 text-slate-700'
                     }`}
                   >
-                    <Icon className="w-3.5 h-3.5 shrink-0" />
-                    <span className="truncate">{item.label}</span>
+                    {item.label}
                   </button>
                 );
               })}
-            </div>
-            <div>
-              <label htmlFor="mobile-region" className="block text-xs text-slate-500 mb-1">
-                {t.regionLabel}
-              </label>
-              <select
-                id="mobile-region"
-                value={regionId}
-                onChange={(e) => setRegionId(e.target.value)}
-                className="w-full rounded-md border border-slate-200 bg-white px-2.5 py-2 text-xs text-slate-900"
-              >
-                {ETHIOPIA_REGIONS.map((r) => (
-                  <option key={r.id} value={r.id}>
-                    {r.localNames[language]} ({r.elevationM}m)
-                  </option>
-                ))}
-              </select>
-            </div>
+            </nav>
+            <button
+              type="button"
+              onClick={() => navigateApp('landing')}
+              className="w-full py-1.5 text-xs text-slate-600 hover:text-slate-900 text-center border-t border-slate-100 pt-2"
+            >
+              ወደ መነሻ ገጽ ተመለስ
+            </button>
           </div>
         )}
+      </header>
 
-        {/* Active Workspace Viewport */}
-        <main className="flex-1 p-4 sm:p-6 max-w-[1480px] w-full mx-auto">
-          {activeTab === 'map' && <LeafletAgriMap language={language} />}
+      {/* Main Content Canvas */}
+      <main className="flex-1 max-w-[1280px] w-full mx-auto px-4 sm:px-6 py-6">
+        {activeTab === 'overview' && (
+          <OverviewView
+            language={language}
+            location={sharedLocation}
+            onChangeLocation={setSharedLocation}
+            boundaries={boundaries}
+            onNavigateTab={(tab) => navigateApp('dashboard', tab)}
+          />
+        )}
 
-          {activeTab === 'climate' && (
-            <ClimateDashboard
-              region={region}
-              onSelectRegion={setRegionId}
-              language={language}
-              t={t}
-              daily={daily}
-              summary={summary}
-              season={season}
-              source={source}
-              notice={notice}
-              loading={loadingTelemetry}
-              onRefresh={() => loadTelemetry(regionId)}
-            />
-          )}
+        {activeTab === 'rainfall' && (
+          <RainfallForecastView
+            location={sharedLocation}
+            onChangeLocation={setSharedLocation}
+            boundaries={boundaries}
+          />
+        )}
 
-          {activeTab === 'advisor' && (
-            <CropAdvisor
-              region={region}
-              language={language}
-              t={t}
-              summary={summary}
-              onSavePlot={handleSavePlot}
-            />
-          )}
+        {activeTab === 'drought' && (
+          <DroughtView
+            location={sharedLocation}
+            onChangeLocation={setSharedLocation}
+            boundaries={boundaries}
+          />
+        )}
 
-          {activeTab === 'pathology' && (
-            <PathologyLab region={region} language={language} t={t} />
-          )}
-
-          {activeTab === 'simulator' && (
-            <SeasonalSimulator
-              region={region}
-              language={language}
-              t={t}
-              plots={plots}
-              onDeletePlot={handleDeletePlot}
-            />
-          )}
-        </main>
-      </div>
+        {activeTab === 'validation' && (
+          <ScientificValidationView
+            location={sharedLocation}
+            onChangeLocation={setSharedLocation}
+            boundaries={boundaries}
+          />
+        )}
+      </main>
     </div>
   );
 }
